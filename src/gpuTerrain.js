@@ -6,17 +6,17 @@ import * as THREE from 'three/webgpu';
 // + IndirectStorageBufferAttribute (ZERO CPU readback, 4 total drawIndirect calls out to 17.6 km!).
 
 const GX = 128;
-const GY = 64;
+const MAX_GY = 124; // Ring 0 uses gy=124 -> 615 / 123 = 5.0m exact isotropic voxels matching CPU collision!
 const GZ = 128;
-const MAX_VERTS_PER_RING = 1_500_000; // 128x64x128 maxes ~750k verts -> impossible to overflow!
+const MAX_VERTS_PER_RING = 2_000_000;
 const LOCAL_Y_MIN = -165.0;
 const LOCAL_Y_SPAN = 615.0; // -165m .. +450m uniform vertical coordinates across every ring!
 
 const RING_CONFIGS = [
-  { voxelSize: 5.0,   recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0 },
-  { voxelSize: 15.0,  recenterStep: 240,  castShadow: false, receiveShadow: true,  holeMargin: 10 },
-  { voxelSize: 45.0,  recenterStep: 720,  castShadow: false, receiveShadow: false, holeMargin: 35 },
-  { voxelSize: 140.0, recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 110 },
+  { voxelSize: 5.0,   gy: 124, recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0 },
+  { voxelSize: 15.0,  gy: 56,  recenterStep: 240,  castShadow: false, receiveShadow: true,  holeMargin: 10 },
+  { voxelSize: 45.0,  gy: 52,  recenterStep: 720,  castShadow: false, receiveShadow: false, holeMargin: 35 },
+  { voxelSize: 140.0, gy: 52,  recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 110 },
 ];
 
 const COMPUTE_WGSL = /* wgsl */ `
@@ -682,7 +682,7 @@ export class GPUClipmapTerrain {
     this.scene = scene;
 
     const totalCols = GX * GZ;
-    const totalVoxels = GX * GY * GZ;
+    const totalVoxels = GX * MAX_GY * GZ;
 
     // Shared scratch GPU buffers (reused across all 4 clipmap rings -> only ~38 MB total!)
     this.paramsBuf = this.device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
@@ -782,10 +782,10 @@ export class GPUClipmapTerrain {
   }
 
   _dispatchRing(ring, innerRing) {
-    const { voxelSize, holeMargin } = ring.cfg;
-    const halfSpan = (GX - 1) * voxelSize * 0.5;
-    const originX = ring.centerX - halfSpan;
-    const originZ = ring.centerZ - halfSpan;
+    const { voxelSize, gy, holeMargin } = ring.cfg;
+    // Align originX / originZ to exact voxelSize multiples so Ring 0 shares the exact 5m XZ lattice with CPU collision!
+    const originX = ring.centerX - (GX / 2) * voxelSize;
+    const originZ = ring.centerZ - (GZ / 2) * voxelSize;
     ring.minX = originX;
     ring.maxX = originX + (GX - 1) * voxelSize;
     ring.minZ = originZ;
@@ -798,19 +798,19 @@ export class GPUClipmapTerrain {
     f32[1] = originZ;
     f32[2] = voxelSize;
     f32[3] = innerRing ? 1.0 : 0.0;
-    u32[4] = GX; u32[5] = GY; u32[6] = GZ; u32[7] = MAX_VERTS_PER_RING;
+    u32[4] = GX; u32[5] = gy; u32[6] = GZ; u32[7] = MAX_VERTS_PER_RING;
     if (innerRing) {
       f32[8]  = innerRing.minX + holeMargin;
       f32[9]  = innerRing.maxX - holeMargin;
       f32[10] = innerRing.minZ + holeMargin;
       f32[11] = innerRing.maxZ - holeMargin;
     }
-    f32[12] = ring.index === 0 ? 1.0 : 0.0; // Fine ramps on Ring 0
+    f32[12] = ring.index === 0 ? 1.0 : 0.0; // Fine ramps & sky-bridges on Ring 0
 
     this.device.queue.writeBuffer(this.paramsBuf, 0, pData);
     this.device.queue.writeBuffer(ring.indGpuBuf, 0, new Uint32Array([0, 1, 0, 0]));
 
-    const wx3 = Math.ceil(GX / 4), wy3 = Math.ceil(GY / 4), wz3 = Math.ceil(GZ / 4);
+    const wx3 = Math.ceil(GX / 4), wy3 = Math.ceil(gy / 4), wz3 = Math.ceil(GZ / 4);
     const wx2 = Math.ceil(GX / 8), wz2 = Math.ceil(GZ / 8);
 
     const enc = this.device.createCommandEncoder();
@@ -842,7 +842,7 @@ export class GPUClipmapTerrain {
 
     // 4. Surface Nets Vertices + Indirect Quad Emission
     pass.setPipeline(this.pipeVerts);
-    pass.dispatchWorkgroups(Math.ceil((GX - 1) / 4), Math.ceil((GY - 1) / 4), Math.ceil((GZ - 1) / 4));
+    pass.dispatchWorkgroups(Math.ceil((GX - 1) / 4), Math.ceil((gy - 1) / 4), Math.ceil((GZ - 1) / 4));
 
     pass.setPipeline(this.pipeQuads);
     pass.dispatchWorkgroups(wx3, wy3, wz3);
