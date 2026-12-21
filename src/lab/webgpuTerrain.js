@@ -12,7 +12,7 @@ struct Params {
   origin: vec4<f32>,    // x, localYMin, z, voxelSizeXZ
   dims: vec4<u32>,      // GX, GY, GZ, maxVerts
   tunables: vec4<f32>,  // localYStep, verticality, openBasins, midRelief
-  tunables2: vec4<f32>, // karstDepthVar, 0, 0, 0
+  tunables2: vec4<f32>, // karstDepthVar, ruggedVar, 0, 0
 };
 
 struct Vertex {
@@ -164,6 +164,19 @@ fn getKarstFloor(x: f32, z: f32, localCeiling: f32, proximityCalm: f32) -> f32 {
   return mix(uniformFloor, variedFloor, clamp(depthVar, 0.0, 1.5));
 }
 
+// Layer 2C: Large-Scale Ruggedness / Smoothness Field (~1.2km-3.5km scale)
+// Determines whether a region's small-scale terrain is sleek/wind-sculpted (0.15)
+// or hyper-jagged, warped, stratified, and fractured (1.25)!
+fn getRuggedness(x: f32, z: f32) -> f32 {
+  let ruggedVar = params.tunables2.y;
+  let macroReg = fbm2(x * 0.00042 - 6.7, z * 0.00042 + 12.4, 2);
+  let subReg = fbm2(x * 0.00095 + 3.8, z * 0.00095 - 7.1, 2);
+  let raw = smoothstep(-0.55, 0.55, macroReg * 0.72 + subReg * 0.28);
+  // 0.14 = sleek smooth sculptural rock, 1.30 = craggy shattered karst
+  let varied = mix(0.14, 1.30, raw);
+  return mix(1.0, varied, clamp(ruggedVar, 0.0, 1.5));
+}
+
 fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
   if (localY <= -168.0) { return 2.5; }
 
@@ -182,6 +195,7 @@ fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
   let karstFloor = getKarstFloor(x, z, localCeiling, proximityCalm);
   if (localY <= karstFloor - 18.0) { return 2.5; }
 
+  let rugged = getRuggedness(x, z);
   let slabThickness = max(35.0, localCeiling - karstFloor);
   let depthFrac = clamp((localY - karstFloor) / slabThickness, 0.0, 1.2);
   let baseSlope = (0.68 - depthFrac * (1.02 / max(0.24, vert))) * 1.48;
@@ -189,25 +203,28 @@ fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
   let caveScale = 1.60;
   let scale = 0.011 / caveScale;
 
-  let warpX = fbm3(x * 0.0055, localY * 0.0055, z * 0.0055, 45.1) * 32.0 * proximityCalm;
-  let warpZ = fbm3(x * 0.0055 + 17.0, localY * 0.0055, z * 0.0055 - 11.0, 51.4) * 32.0 * proximityCalm;
+  // Smooth zones have gentle flow; rugged zones have wild 3D rock warping + fine crags!
+  let warpAmp = (5.0 + 30.0 * rugged) * proximityCalm;
+  let warpX = fbm3(x * 0.0055, localY * 0.0055, z * 0.0055, 45.1) * warpAmp;
+  let warpZ = fbm3(x * 0.0055 + 17.0, localY * 0.0055, z * 0.0055 - 11.0, 51.4) * warpAmp;
   let wx = x + warpX;
   let wz = z + warpZ;
 
-  let macroRock = fbm3(wx * 0.0065, localY * 0.0022, wz * 0.0065, 42.0) * (0.45 + 0.72 * proximityCalm);
+  let macroRock = fbm3(wx * 0.0065, localY * 0.0022, wz * 0.0065, 42.0) * (0.28 + 0.76 * rugged * proximityCalm);
+  let fineCrag = noise3D(wx * 0.018, localY * 0.018, wz * 0.018, 199.0) * 0.28 * max(0.0, rugged - 0.35) * proximityCalm;
 
   let levelFreq = 6.2831853 / 36.0;
   let rawStrata = cos(localY * levelFreq + fbm3(x * 0.005, 0.0, z * 0.005, 93.0) * 1.2);
   let sharpStrata = sign(rawStrata) * pow(abs(rawStrata), 0.7525);
-  let strataTerm = sharpStrata * 0.52 * 0.16 * proximityCalm;
+  let strataTerm = sharpStrata * 0.52 * 0.22 * rugged * proximityCalm;
 
-  var d = baseSlope + macroRock + strataTerm;
+  var d = baseSlope + macroRock + fineCrag + strataTerm;
 
   let upperCaveTaper = 1.0 - smoothstep(0.50, 0.88, depthFrac) * 0.72;
   let gScale = 0.028 / caveScale;
   let g1 = gyroid(wx * gScale, localY * gScale * 1.15, wz * gScale);
   let lowTunnelBoost = 1.0 + max(0.0, 1.0 - depthFrac * 1.6) * 0.50;
-  let gyroidCarve = (0.58 - abs(g1)) * 1.15 * 0.92 * lowTunnelBoost * upperCaveTaper * (0.35 + 0.65 * proximityCalm);
+  let gyroidCarve = (0.58 - abs(g1)) * 1.15 * 0.92 * lowTunnelBoost * upperCaveTaper * (0.35 + 0.65 * proximityCalm) * (0.55 + 0.48 * rugged);
   d = d - max(0.0, gyroidCarve);
 
   let wA = fbm3(x * scale, localY * scale * 0.9, z * scale, 143.0);
@@ -640,6 +657,8 @@ async function initWebGPULab() {
   const valMid = document.getElementById('val-mid');
   const slDepth = document.getElementById('sl-depth');
   const valDepth = document.getElementById('val-depth');
+  const slRugged = document.getElementById('sl-rugged');
+  const valRugged = document.getElementById('val-rugged');
   const slVert = document.getElementById('sl-vert');
   const valVert = document.getElementById('val-vert');
   const slBasin = document.getElementById('sl-basin');
@@ -654,12 +673,14 @@ async function initWebGPULab() {
     const voxelSize = parseFloat(slVoxel.value);
     const midRelief = parseFloat(slMid.value);
     const karstDepthVar = parseFloat(slDepth.value);
+    const ruggedVar = parseFloat(slRugged.value);
     const vertScale = parseFloat(slVert.value);
     const openBasins = parseFloat(slBasin.value);
     const spanKm = ((GX * voxelSize) / 1000).toFixed(1);
     valVoxel.textContent = `${voxelSize}m (${spanKm} km)`;
     valMid.textContent = midRelief.toFixed(2);
     valDepth.textContent = karstDepthVar.toFixed(2);
+    valRugged.textContent = ruggedVar.toFixed(2);
     valVert.textContent = vertScale.toFixed(2);
     valBasin.textContent = openBasins.toFixed(2);
 
@@ -674,7 +695,7 @@ async function initWebGPULab() {
     f32[0] = originX; f32[1] = localYMin; f32[2] = originZ; f32[3] = voxelSize;
     u32[4] = GX; u32[5] = GY; u32[6] = GZ; u32[7] = MAX_VERTS;
     f32[8] = localYStep; f32[9] = vertScale; f32[10] = openBasins; f32[11] = midRelief;
-    f32[12] = karstDepthVar; f32[13] = 0; f32[14] = 0; f32[15] = 0;
+    f32[12] = karstDepthVar; f32[13] = ruggedVar; f32[14] = 0; f32[15] = 0;
 
     device.queue.writeBuffer(paramsBuf, 0, pData);
     device.queue.writeBuffer(indirectBuf, 0, new Uint32Array([0, 1, 0, 0]));
@@ -713,6 +734,7 @@ async function initWebGPULab() {
   slVoxel.addEventListener('input', () => rebuildOnGPU());
   slMid.addEventListener('input', () => rebuildOnGPU());
   slDepth.addEventListener('input', () => rebuildOnGPU());
+  slRugged.addEventListener('input', () => rebuildOnGPU());
   slVert.addEventListener('input', () => rebuildOnGPU());
   slBasin.addEventListener('input', () => rebuildOnGPU());
   btnRecenter.addEventListener('click', () => rebuildOnGPU());
