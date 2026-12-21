@@ -3,15 +3,16 @@
 // 100% on the GPU via WGSL compute shaders + drawIndirect (zero CPU readback!).
 
 const GX = 192;
-const GY = 52;
+const GY = 64;
 const GZ = 192;
 const MAX_VERTS = 2_400_000; // 2.4M verts * 32 bytes = 76.8 MB (well within 128 MB WebGPU limit)
 
 const COMPUTE_WGSL = /* wgsl */ `
 struct Params {
-  origin: vec4<f32>,   // x, localYMin, z, voxelSizeXZ
-  dims: vec4<u32>,     // GX, GY, GZ, maxVerts
-  tunables: vec4<f32>, // localYStep, verticality, openBasins, midRelief
+  origin: vec4<f32>,    // x, localYMin, z, voxelSizeXZ
+  dims: vec4<u32>,      // GX, GY, GZ, maxVerts
+  tunables: vec4<f32>,  // localYStep, verticality, openBasins, midRelief
+  tunables2: vec4<f32>, // karstDepthVar, 0, 0, 0
 };
 
 struct Vertex {
@@ -144,8 +145,27 @@ fn getMidScaleCeiling(x: f32, z: f32, proximityCalm: f32) -> f32 {
   return clamp(mix(95.0, blended, 0.25 + 0.75 * proximityCalm), 48.0, 435.0);
 }
 
+// Layer 2B: Karst Depth Surface (~350m-1.3km scale)
+// Controls HOW DEEP the karst caves, sinkholes, and canyons carve downward at each (x, z):
+//   - Shallow zones: solid bedrock sits close to the surface (~30-50m below localCeiling)
+//   - Deep karst zones: plunges down to -160m below macroY (300-500m vertical chasms & stacked caverns!)
+fn getKarstFloor(x: f32, z: f32, localCeiling: f32, proximityCalm: f32) -> f32 {
+  let depthVar = params.tunables2.x;
+  let broad = smoothstep(-0.38, 0.48, fbm2(x * 0.00072 + 15.3, z * 0.00072 - 8.2, 3));
+  let chasm = pow(clamp(fbm2(x * 0.0020 - 9.1, z * 0.0020 + 6.4, 2) * 0.5 + 0.5, 0.0, 1.0), 1.65);
+  // 0 = shallow solid shelf, 1 = plunging deep karst abyss
+  let deepMask = clamp(broad * 0.65 + chasm * 0.55, 0.0, 1.0);
+
+  let shallowFloor = max(12.0, localCeiling - 42.0);
+  let deepFloor = -155.0 * proximityCalm;
+  let variedFloor = mix(shallowFloor, deepFloor, deepMask);
+
+  let uniformFloor = 8.0;
+  return mix(uniformFloor, variedFloor, clamp(depthVar, 0.0, 1.5));
+}
+
 fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
-  if (localY <= -2.0) { return 2.5; }
+  if (localY <= -168.0) { return 2.5; }
 
   let rSanctum = length(vec2<f32>(x, z + 9500.0));
   if (rSanctum < 190.0) {
@@ -159,8 +179,12 @@ fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
   let localCeiling = getMidScaleCeiling(x, z, proximityCalm);
   if (localY >= localCeiling + 22.0) { return -1.8; }
 
-  let yNorm = localY / localCeiling;
-  let baseSlope = (0.66 - yNorm * (1.02 / max(0.24, vert))) * 1.48;
+  let karstFloor = getKarstFloor(x, z, localCeiling, proximityCalm);
+  if (localY <= karstFloor - 18.0) { return 2.5; }
+
+  let slabThickness = max(35.0, localCeiling - karstFloor);
+  let depthFrac = clamp((localY - karstFloor) / slabThickness, 0.0, 1.2);
+  let baseSlope = (0.68 - depthFrac * (1.02 / max(0.24, vert))) * 1.48;
 
   let caveScale = 1.60;
   let scale = 0.011 / caveScale;
@@ -179,17 +203,17 @@ fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
 
   var d = baseSlope + macroRock + strataTerm;
 
-  let upperCaveTaper = 1.0 - smoothstep(0.45, 0.85, yNorm) * 0.72;
+  let upperCaveTaper = 1.0 - smoothstep(0.50, 0.88, depthFrac) * 0.72;
   let gScale = 0.028 / caveScale;
   let g1 = gyroid(wx * gScale, localY * gScale * 1.15, wz * gScale);
-  let lowTunnelBoost = 1.0 + max(0.0, 1.0 - localY / 110.0) * 0.45;
+  let lowTunnelBoost = 1.0 + max(0.0, 1.0 - depthFrac * 1.6) * 0.50;
   let gyroidCarve = (0.58 - abs(g1)) * 1.15 * 0.92 * lowTunnelBoost * upperCaveTaper * (0.35 + 0.65 * proximityCalm);
   d = d - max(0.0, gyroidCarve);
 
   let wA = fbm3(x * scale, localY * scale * 0.9, z * scale, 143.0);
   let wB = fbm3(x * scale + 31.4, localY * scale * 0.9 - 12.7, z * scale + 19.2, 253.0);
   let wormDist = length(vec2<f32>(wA, wB));
-  let lowBoost = select(1.0, 1.25, localY < 90.0);
+  let lowBoost = select(1.0, 1.25, depthFrac < 0.45);
   let tunnelRadius = (0.24 + 0.36 * 0.26) * lowBoost * (0.45 + 0.55 * upperCaveTaper);
   if (wormDist < tunnelRadius) {
     d = d - (1.0 - wormDist / tunnelRadius) * 2.3 * (0.35 + 0.65 * upperCaveTaper);
@@ -199,12 +223,13 @@ fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
   let threshold = 0.55 - params.tunables.z * 0.72;
   let openMask = smoothstep(0.0, 1.0, clamp((basinNoise - threshold) / 0.42, 0.0, 1.0));
   if (openMask > 0.001) {
-    let valleyFloor = 22.0 + fbm3(x * 0.006, 0.0, z * 0.006, 743.0) * 14.0;
+    let valleyFloor = karstFloor + 18.0 + fbm3(x * 0.006, 0.0, z * 0.006, 743.0) * 14.0;
     let openAirTarget = (valleyFloor - localY) * 0.068;
     d = mix(d, openAirTarget, openMask * 0.88);
   }
 
-  d = max(d, (8.0 - localY) * 0.35);
+  // Smooth variable bedrock floor following the Karst Depth Surface!
+  d = max(d, (karstFloor - localY) * 0.32);
   return d;
 }
 
@@ -526,7 +551,7 @@ async function initWebGPULab() {
 
   // GPU Buffers
   const totalVoxels = GX * GY * GZ;
-  const paramsBuf = device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+  const paramsBuf = device.createBuffer({ size: 64, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
   const densityBuf = device.createBuffer({ size: totalVoxels * 4, usage: GPUBufferUsage.STORAGE });
   const cellVertsBuf = device.createBuffer({ size: totalVoxels * 16, usage: GPUBufferUsage.STORAGE });
   const outVertsBuf = device.createBuffer({ size: MAX_VERTS * 32, usage: GPUBufferUsage.STORAGE });
@@ -613,6 +638,8 @@ async function initWebGPULab() {
   const valVoxel = document.getElementById('val-voxel');
   const slMid = document.getElementById('sl-mid');
   const valMid = document.getElementById('val-mid');
+  const slDepth = document.getElementById('sl-depth');
+  const valDepth = document.getElementById('val-depth');
   const slVert = document.getElementById('sl-vert');
   const valVert = document.getElementById('val-vert');
   const slBasin = document.getElementById('sl-basin');
@@ -626,25 +653,28 @@ async function initWebGPULab() {
   async function rebuildOnGPU() {
     const voxelSize = parseFloat(slVoxel.value);
     const midRelief = parseFloat(slMid.value);
+    const karstDepthVar = parseFloat(slDepth.value);
     const vertScale = parseFloat(slVert.value);
     const openBasins = parseFloat(slBasin.value);
     const spanKm = ((GX * voxelSize) / 1000).toFixed(1);
     valVoxel.textContent = `${voxelSize}m (${spanKm} km)`;
     valMid.textContent = midRelief.toFixed(2);
+    valDepth.textContent = karstDepthVar.toFixed(2);
     valVert.textContent = vertScale.toFixed(2);
     valBasin.textContent = openBasins.toFixed(2);
 
     const originX = cam.x - (GX * voxelSize) * 0.5;
     const originZ = cam.z - (GZ * voxelSize) * 0.5;
-    const localYMin = -8.0;
-    const localYStep = 450.0 / (GY - 1);
+    const localYMin = -170.0;
+    const localYStep = 615.0 / (GY - 1);
 
-    const pData = new ArrayBuffer(48);
+    const pData = new ArrayBuffer(64);
     const f32 = new Float32Array(pData);
     const u32 = new Uint32Array(pData);
     f32[0] = originX; f32[1] = localYMin; f32[2] = originZ; f32[3] = voxelSize;
     u32[4] = GX; u32[5] = GY; u32[6] = GZ; u32[7] = MAX_VERTS;
     f32[8] = localYStep; f32[9] = vertScale; f32[10] = openBasins; f32[11] = midRelief;
+    f32[12] = karstDepthVar; f32[13] = 0; f32[14] = 0; f32[15] = 0;
 
     device.queue.writeBuffer(paramsBuf, 0, pData);
     device.queue.writeBuffer(indirectBuf, 0, new Uint32Array([0, 1, 0, 0]));
@@ -682,6 +712,7 @@ async function initWebGPULab() {
 
   slVoxel.addEventListener('input', () => rebuildOnGPU());
   slMid.addEventListener('input', () => rebuildOnGPU());
+  slDepth.addEventListener('input', () => rebuildOnGPU());
   slVert.addEventListener('input', () => rebuildOnGPU());
   slBasin.addEventListener('input', () => rebuildOnGPU());
   btnRecenter.addEventListener('click', () => rebuildOnGPU());
