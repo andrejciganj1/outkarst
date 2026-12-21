@@ -100,8 +100,8 @@ export class LaserTowerManager {
 
     const shaftGeo = new THREE.BoxGeometry(coreHalf * 2, height + 12, coreHalf * 2);
     const topDeckGeo = new THREE.BoxGeometry(coreHalf * 2 + 0.8, 1.4, coreHalf * 2 + 0.8);
-    const landingGeo = new THREE.BoxGeometry(rampWidth + 0.4, 1.2, rampWidth + 0.4);
-    const rampGeo = new THREE.BoxGeometry(rampLen + 0.4, 0.9, rampWidth);
+    const landingGeo = new THREE.BoxGeometry(rampWidth + 0.8, 1.2, rampWidth + 0.8);
+    const rampGeo = new THREE.BoxGeometry(rampLen + 0.6, 1.1, rampWidth + 0.6);
     const railGeo = new THREE.BoxGeometry(rampLen + 0.2, 0.16, 0.16);
     const postGeo = new THREE.BoxGeometry(0.14, 1.15, 0.14);
     const topBridgeGeo = new THREE.BoxGeometry(rampWidth + 2.0, 1.4, rampWidth + 2.0);

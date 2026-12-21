@@ -183,12 +183,12 @@ export class Watcher {
     );
     this.focusLight.position.copy(EYE_POS);
     this.focusLight.castShadow = true;
-    this.focusLight.shadow.mapSize.width = 1024;
-    this.focusLight.shadow.mapSize.height = 1024;
+    this.focusLight.shadow.mapSize.width = 2048;
+    this.focusLight.shadow.mapSize.height = 2048;
     this.focusLight.shadow.camera.near = 280;
-    this.focusLight.shadow.camera.far = 5900;
-    this.focusLight.shadow.bias = -0.0004;
-    this.focusLight.shadow.normalBias = 0.24;
+    this.focusLight.shadow.camera.far = 7800;
+    this.focusLight.shadow.bias = -0.00015;
+    this.focusLight.shadow.normalBias = 0.04;
 
     this.focusTargetObj = new THREE.Object3D();
     this.focusTargetObj.position.copy(this.focusPos);
