@@ -1,0 +1,347 @@
+/**
+ * Procedural Web Audio synthesizer for colossal dread atmosphere.
+ * Zero external audio files required.
+ */
+export class DreadAudio {
+  constructor() {
+    this.ctx = null;
+    this.master = null;
+    this.droneGain = null;
+    this.beamGain = null;
+    this.beamOsc = null;
+    this.windGain = null;
+    this.heartbeatTimer = 0;
+    this.initialized = false;
+  }
+
+  init() {
+    if (this.initialized) {
+      if (this.ctx && this.ctx.state === 'suspended') {
+        this.ctx.resume();
+      }
+      return;
+    }
+    const AudioCtx = window.AudioContext || window.webkitAudioContext;
+    if (!AudioCtx) return;
+
+    this.ctx = new AudioCtx();
+    this.master = this.ctx.createGain();
+    this.master.gain.value = 0.55;
+    this.master.connect(this.ctx.destination);
+
+    // 1. Deep colossal ambient sub-drone (38Hz + 57Hz)
+    this.droneGain = this.ctx.createGain();
+    this.droneGain.gain.value = 0.14;
+    const droneFilter = this.ctx.createBiquadFilter();
+    droneFilter.type = 'lowpass';
+    droneFilter.frequency.value = 110;
+    this.droneGain.connect(droneFilter);
+    droneFilter.connect(this.master);
+
+    for (const freq of [38, 57.2, 76.5]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = freq === 38 ? 'sine' : 'sawtooth';
+      osc.frequency.value = freq;
+      const g = this.ctx.createGain();
+      g.gain.value = freq === 38 ? 0.55 : 0.16;
+      osc.connect(g);
+      g.connect(this.droneGain);
+      osc.start();
+    }
+
+    // 2. Desolate valley wind (filtered noise buffer)
+    const bufLen = this.ctx.sampleRate * 3;
+    const noiseBuf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+    const data = noiseBuf.getChannelData(0);
+    for (let i = 0; i < bufLen; i++) {
+      data[i] = Math.random() * 2 - 1;
+    }
+    const windSrc = this.ctx.createBufferSource();
+    windSrc.buffer = noiseBuf;
+    windSrc.loop = true;
+
+    const windFilter = this.ctx.createBiquadFilter();
+    windFilter.type = 'bandpass';
+    windFilter.frequency.value = 260;
+    windFilter.Q.value = 1.6;
+
+    this.windGain = this.ctx.createGain();
+    this.windGain.gain.value = 0.08;
+    windSrc.connect(windFilter);
+    windFilter.connect(this.windGain);
+    this.windGain.connect(this.master);
+    windSrc.start();
+
+    // 3. Focus Beam proximity hum (swells when beam sweeps near player)
+    this.beamOsc = this.ctx.createOscillator();
+    this.beamOsc.type = 'sawtooth';
+    this.beamOsc.frequency.value = 92;
+
+    const beamFilter = this.ctx.createBiquadFilter();
+    beamFilter.type = 'bandpass';
+    beamFilter.frequency.value = 210;
+    beamFilter.Q.value = 2.5;
+
+    this.beamGain = this.ctx.createGain();
+    this.beamGain.gain.value = 0.0;
+
+    this.beamOsc.connect(beamFilter);
+    beamFilter.connect(this.beamGain);
+    this.beamGain.connect(this.master);
+    this.beamOsc.start();
+
+    this.initialized = true;
+  }
+
+  playFootstep(intensity = 0.6) {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(75 + Math.random() * 22, now);
+    osc.frequency.exponentialRampToValueAtTime(30, now + 0.085);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.08 * intensity, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
+
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.1);
+  }
+
+  playHeartbeat(intensity) {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const offsets = [0, 0.16];
+    offsets.forEach((offset, idx) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(idx === 0 ? 58 : 48, now + offset);
+      osc.frequency.exponentialRampToValueAtTime(26, now + offset + 0.14);
+
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.24 * intensity * (idx === 0 ? 1 : 0.7), now + offset);
+      g.gain.exponentialRampToValueAtTime(0.001, now + offset + 0.16);
+
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now + offset);
+      osc.stop(now + offset + 0.18);
+    });
+  }
+
+  /**
+   * Colossal deep horn/groan when the Watcher's peripheral vision senses you
+   * and it begins rotating its focus toward you!
+   */
+  playWatcherAlert() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.setValueAtTime(160, now);
+    filter.frequency.linearRampToValueAtTime(520, now + 0.6);
+    filter.frequency.exponentialRampToValueAtTime(120, now + 2.4);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.32, now + 0.35);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 2.6);
+
+    filter.connect(g);
+    g.connect(this.master);
+
+    for (const freq of [52, 78, 104.5]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.linearRampToValueAtTime(freq * 0.88, now + 2.5);
+      osc.connect(filter);
+      osc.start(now);
+      osc.stop(now + 2.65);
+    }
+  }
+
+  playCaught() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.45, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.8);
+    g.connect(this.master);
+
+    for (const freq of [44, 118, 237, 412]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.frequency.exponentialRampToValueAtTime(freq * 0.45, now + 1.7);
+      osc.connect(g);
+      osc.start(now);
+      osc.stop(now + 1.85);
+    }
+  }
+
+  playVictory() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.5);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 3.2);
+    g.connect(this.master);
+
+    for (const freq of [220, 277.18, 329.63, 440]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      osc.connect(g);
+      osc.start(now);
+      osc.stop(now + 3.3);
+    }
+  }
+
+  playLaserCharge() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(220, now);
+    osc.frequency.exponentialRampToValueAtTime(980, now + 1.15);
+
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(420, now);
+    filter.frequency.exponentialRampToValueAtTime(1600, now + 1.15);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.14, now + 0.95);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.2);
+
+    osc.connect(filter);
+    filter.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 1.22);
+  }
+
+  playLaserFire() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(640, now);
+    osc.frequency.exponentialRampToValueAtTime(65, now + 0.34);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.28, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.36);
+
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.38);
+  }
+
+  playTowerDisabled() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.22, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 1.1);
+    g.connect(this.master);
+
+    for (const [startF, endF] of [
+      [520, 130],
+      [390, 98],
+    ]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'triangle';
+      osc.frequency.setValueAtTime(startF, now);
+      osc.frequency.exponentialRampToValueAtTime(endF, now + 1.0);
+      osc.connect(g);
+      osc.start(now);
+      osc.stop(now + 1.12);
+    }
+  }
+
+  playSpeedBoost() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const notes = [330, 440, 659.25, 880];
+    notes.forEach((freq, idx) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      const t0 = now + idx * 0.055;
+      osc.frequency.setValueAtTime(freq, t0);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, t0);
+      g.gain.linearRampToValueAtTime(0.14, t0 + 0.03);
+      g.gain.exponentialRampToValueAtTime(0.001, t0 + 0.42);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(t0);
+      osc.stop(t0 + 0.45);
+    });
+  }
+
+  playJumpPad() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const osc = this.ctx.createOscillator();
+    osc.type = 'triangle';
+    osc.frequency.setValueAtTime(140, now);
+    osc.frequency.exponentialRampToValueAtTime(720, now + 0.38);
+
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.24, now + 0.04);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
+
+    osc.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.45);
+  }
+
+  update(dt, watcher, isPlaying) {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+
+    if (!isPlaying) {
+      this.beamGain.gain.setTargetAtTime(0, now, 0.2);
+      return;
+    }
+
+    // Swell beam hum as focus beam sweeps closer
+    const prox = Math.max(0, 1 - watcher.beamDistToPlayer / 360);
+    const targetBeamVol = (prox * prox) * (watcher.state === 'LOCKED' ? 0.35 : 0.2);
+    this.beamGain.gain.setTargetAtTime(targetBeamVol, now, 0.1);
+    this.beamOsc.frequency.setTargetAtTime(86 + prox * 65, now, 0.1);
+
+    // Heartbeat intensity based on exposure & danger state
+    const dread = Math.max(
+      watcher.exposure,
+      watcher.state === 'TURNING' ? 0.72 : 0,
+      watcher.state === 'LOCKED' ? 1.0 : 0,
+      prox * 0.65
+    );
+
+    if (dread > 0.18) {
+      const interval = 0.92 - dread * 0.52; // 0.9s calm -> 0.4s panic
+      this.heartbeatTimer += dt;
+      if (this.heartbeatTimer >= interval) {
+        this.heartbeatTimer = 0;
+        this.playHeartbeat(Math.min(1, dread * 1.1));
+      }
+    } else {
+      this.heartbeatTimer = 0;
+    }
+  }
+}

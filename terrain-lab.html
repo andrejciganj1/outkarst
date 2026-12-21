@@ -1,0 +1,170 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>HUNTED — 3D Volumetric Terrain Lab</title>
+    <style>
+      * { box-sizing: border-box; margin: 0; padding: 0; }
+      html, body {
+        width: 100%; height: 100%; overflow: hidden;
+        background: #141923; color: #e8edf5;
+        font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
+        user-select: none;
+      }
+      #lab-canvas { display: block; width: 100vw; height: 100vh; cursor: crosshair; }
+
+      #hud-top {
+        position: fixed; top: 16px; left: 18px; z-index: 10;
+        display: flex; flex-direction: column; gap: 6px;
+        pointer-events: none;
+      }
+      #mode-badge {
+        display: inline-block; width: fit-content;
+        padding: 5px 12px; font-size: 11px; letter-spacing: 0.22em;
+        background: rgba(14, 18, 28, 0.82); border: 1px solid rgba(130, 210, 255, 0.45);
+        color: #8ee4ff;
+      }
+      #coords {
+        font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+        font-size: 11px; color: rgba(230, 238, 250, 0.72);
+        background: rgba(10, 14, 22, 0.65); padding: 4px 10px; width: fit-content;
+      }
+      #controls-hint {
+        position: fixed; bottom: 16px; left: 50%; transform: translateX(-50%);
+        z-index: 10; pointer-events: none;
+        font-size: 11px; letter-spacing: 0.14em;
+        color: rgba(232, 237, 245, 0.65);
+        background: rgba(10, 14, 22, 0.72); padding: 6px 16px;
+        border: 1px solid rgba(255, 255, 255, 0.12);
+      }
+
+      #panel {
+        position: fixed; top: 16px; right: 16px; z-index: 20;
+        width: 280px; padding: 16px;
+        background: rgba(12, 16, 25, 0.88);
+        border: 1px solid rgba(255, 255, 255, 0.16);
+        backdrop-filter: blur(8px);
+        display: flex; flex-direction: column; gap: 12px;
+      }
+      #panel.hidden { display: none; }
+      #panel h2 {
+        font-size: 12px; letter-spacing: 0.28em; font-weight: 500;
+        color: #8ee4ff; display: flex; justify-content: space-between; align-items: center;
+      }
+      #panel h2 a {
+        font-size: 10px; letter-spacing: 0.12em; color: rgba(255, 255, 255, 0.55);
+        text-decoration: none; border-bottom: 1px solid rgba(255,255,255,0.25);
+      }
+      #panel h2 a:hover { color: #fff; }
+
+      .presets {
+        display: grid; grid-template-columns: 1fr 1fr; gap: 6px;
+      }
+      .preset-btn {
+        padding: 7px 6px; font-size: 10px; letter-spacing: 0.1em;
+        background: rgba(255, 255, 255, 0.06); color: #dce4f0;
+        border: 1px solid rgba(255, 255, 255, 0.14); cursor: pointer;
+        transition: all 0.15s;
+      }
+      .preset-btn:hover, .preset-btn.active {
+        background: rgba(110, 210, 255, 0.2); border-color: #8ee4ff; color: #fff;
+      }
+
+      .slider-row { display: flex; flex-direction: column; gap: 4px; }
+      .slider-label {
+        display: flex; justify-content: space-between;
+        font-size: 10px; letter-spacing: 0.16em; color: rgba(225, 232, 245, 0.78);
+      }
+      input[type="range"] { width: 100%; accent-color: #8ee4ff; cursor: pointer; }
+
+      .btn-row { display: flex; gap: 8px; }
+      .action-btn {
+        flex: 1; padding: 8px; font-size: 10px; letter-spacing: 0.2em;
+        background: rgba(110, 210, 255, 0.16); color: #e8f8ff;
+        border: 1px solid rgba(130, 215, 255, 0.55); cursor: pointer;
+      }
+      .action-btn:hover { background: rgba(110, 210, 255, 0.3); }
+      .action-btn.secondary {
+        background: rgba(255, 255, 255, 0.06); border-color: rgba(255, 255, 255, 0.2);
+      }
+
+      #crosshair {
+        position: fixed; top: 50%; left: 50%; width: 4px; height: 4px;
+        margin: -2px 0 0 -2px; border-radius: 50%;
+        background: rgba(255, 255, 255, 0.5); pointer-events: none; z-index: 9;
+      }
+    </style>
+  </head>
+  <body>
+    <canvas id="lab-canvas"></canvas>
+    <div id="crosshair"></div>
+
+    <div id="hud-top">
+      <div id="mode-badge">FLY MODE · CLICK CANVAS TO LOOK</div>
+      <div id="coords">X: 0  Y: 110  Z: 0 · CHUNKS: 0</div>
+    </div>
+
+    <div id="panel">
+      <h2>
+        <span>3D TERRAIN LAB</span>
+        <a href="/">← MAIN GAME</a>
+      </h2>
+
+      <div class="presets">
+        <button class="preset-btn active" data-preset="huntedWorld">HUNTED WORLD</button>
+        <button class="preset-btn" data-preset="swissCheese">SWISS CHEESE</button>
+        <button class="preset-btn" data-preset="blame">BLAME! STRATA</button>
+        <button class="preset-btn" data-preset="labyrinth">LABYRINTH</button>
+      </div>
+
+      <div class="slider-row">
+        <div class="slider-label"><span>OPEN BASINS</span><span id="val-openBasins">0.65</span></div>
+        <input id="sl-openBasins" type="range" min="0" max="1.0" step="0.04" value="0.65" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-label"><span>HIGH BRIDGES</span><span id="val-highBridges">0.80</span></div>
+        <input id="sl-highBridges" type="range" min="0" max="1.2" step="0.04" value="0.80" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-label"><span>VERTICALITY</span><span id="val-verticality">1.30</span></div>
+        <input id="sl-verticality" type="range" min="0.5" max="1.6" step="0.05" value="1.30" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-label"><span>WORMHOLES</span><span id="val-wormholes">0.72</span></div>
+        <input id="sl-wormholes" type="range" min="0" max="1.2" step="0.04" value="0.72" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-label"><span>BLAME! STRATA</span><span id="val-strata">0.42</span></div>
+        <input id="sl-strata" type="range" min="0" max="1.2" step="0.04" value="0.42" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-label"><span>GYROID LOOPS</span><span id="val-gyroidMix">0.45</span></div>
+        <input id="sl-gyroidMix" type="range" min="0" max="1.2" step="0.04" value="0.45" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-label"><span>CAVE SCALE</span><span id="val-caveScale">1.00</span></div>
+        <input id="sl-caveScale" type="range" min="0.5" max="1.8" step="0.05" value="1.0" />
+      </div>
+      <div class="slider-row">
+        <div class="slider-label"><span>TERRACE FLATNESS</span><span id="val-terraceFlatness">0.45</span></div>
+        <input id="sl-terraceFlatness" type="range" min="0" max="1.0" step="0.04" value="0.45" />
+      </div>
+
+      <div class="btn-row">
+        <button id="btn-seed" class="action-btn">NEW SEED</button>
+        <button id="btn-mode" class="action-btn secondary">WALK MODE (V)</button>
+      </div>
+      <div class="btn-row">
+        <button id="btn-wire" class="action-btn secondary">WIREFRAME (G)</button>
+        <button id="btn-regen" class="action-btn">REBUILD</button>
+      </div>
+    </div>
+
+    <div id="controls-hint">
+      Click to Look · WASD Move · SPACE Up / Jump · C/SHIFT Down / High-Jump · Scroll Speed · V Fly/Walk · G Wireframe · TAB Toggle Panel
+    </div>
+
+    <script type="module" src="/src/lab/terrainLab.js"></script>
+  </body>
+</html>
