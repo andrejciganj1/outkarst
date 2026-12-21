@@ -472,8 +472,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   const colCount = sx * sz;
   const cols = new Array(colCount);
 
-  // Precompute ALL (ix, iz) columns FIRST so [minFloor .. maxTop] is 100% exact across the entire chunk
-  // (guarantees no interior peak or deep chasm can EVER be sliced open into a paper-thin shell!)
+  // Precompute ALL (ix, iz) columns FIRST so vertical bounds are 100% exact across the entire chunk
   let minFloor = Infinity;
   let maxTop = -Infinity;
   for (let iz = 0; iz < sz; iz++) {
@@ -483,14 +482,17 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
       const wx = originX + (ix - 1) * voxelSize;
       const col = sampleColumnContext(wx, wz);
       cols[row + ix] = col;
-      const fY = col.macroY + col.karstFloor;
-      const tY = col.macroY + col.localCeiling;
+      const fY = collisionOnly ? col.karstFloor : col.macroY + col.karstFloor;
+      const tY = collisionOnly ? col.localCeiling : col.macroY + col.localCeiling;
       if (fY < minFloor) minFloor = fY;
       if (tY > maxTop) maxTop = tY;
     }
   }
 
-  const baseMacroY = Math.floor((minFloor - 24) / voxelSize) * voxelSize;
+  // When collisionOnly (main WebGPU game), align localY to GPU Ring 0's exact (-165 + k * 5.0) terrain-following lattice!
+  const baseMacroY = collisionOnly
+    ? -165.0 + Math.floor((minFloor - 20.0 + 165.0) / voxelSize) * voxelSize
+    : Math.floor((minFloor - 24) / voxelSize) * voxelSize;
   const localCellsY = Math.max(cellsYBase, Math.ceil((maxTop + 36 - baseMacroY) / voxelSize));
   const sy = localCellsY + 2;
   const totalVoxels = sx * sy * sz;
@@ -516,9 +518,10 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     for (let ix = 0; ix < sx; ix++) {
       const wx = originX + (ix - 1) * voxelSize;
       const col = cols[row + ix];
-      colFloorY[row + ix] = col.macroY + col.karstFloor;
+      colFloorY[row + ix] = collisionOnly ? col.karstFloor : col.macroY + col.karstFloor;
+      const yOffset = collisionOnly ? col.macroY : 0;
       for (let iy = 0; iy < sy; iy++) {
-        const wy = baseMacroY + (iy - 1) * voxelSize;
+        const wy = yOffset + baseMacroY + (iy - 1) * voxelSize;
         grid[zOff + iy * strideY + ix] = sampleWorldDensityWithColumn(wx, wy, wz, col, includeFineDetails);
       }
     }
@@ -532,9 +535,10 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
         return grid[iz * strideZ + iy * strideY + ix] > 0;
       }
       const wx = originX + (ix - 1) * voxelSize;
-      const wy = baseMacroY + (iy - 1) * voxelSize;
       const wz = originZ + (iz - 1) * voxelSize;
-      return sampleWorldDensityWithColumn(wx, wy, wz, sampleColumnContext(wx, wz), includeFineDetails) > 0;
+      const nCol = sampleColumnContext(wx, wz);
+      const wy = (collisionOnly ? nCol.macroY : 0) + baseMacroY + (iy - 1) * voxelSize;
+      return sampleWorldDensityWithColumn(wx, wy, wz, nCol, includeFineDetails) > 0;
     };
 
     const bedrockKeep = Math.max(12, voxelSize * 1.1);
@@ -752,11 +756,24 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
 
         if (crossings > 0) {
           const invC = 1 / crossings;
+          const ax = sumX * invC;
+          const ay = sumY * invC;
+          const az = sumZ * invC;
+          let wy = baseMacroY + (iy - 1 + ay) * voxelSize;
+          if (collisionOnly) {
+            const m00 = cols[iz * sx + ix].macroY;
+            const m10 = cols[iz * sx + (ix + 1)].macroY;
+            const m01 = cols[(iz + 1) * sx + ix].macroY;
+            const m11 = cols[(iz + 1) * sx + (ix + 1)].macroY;
+            const m0 = m00 + (m10 - m00) * ax;
+            const m1 = m01 + (m11 - m01) * ax;
+            wy += m0 + (m1 - m0) * az;
+          }
           vertIndex[cyzOff + ix] = verts.length / 3;
           verts.push(
-            originX + (ix - 1 + sumX * invC) * voxelSize,
-            baseMacroY + (iy - 1 + sumY * invC) * voxelSize,
-            originZ + (iz - 1 + sumZ * invC) * voxelSize
+            originX + (ix - 1 + ax) * voxelSize,
+            wy,
+            originZ + (iz - 1 + az) * voxelSize
           );
         }
       }
