@@ -17,9 +17,9 @@ const TERRACE_POW = (1.0 - TERRAIN_CFG.TERRACE * 0.55).toFixed(4);
 
 const RING_CONFIGS = [
   { voxelSize: 5.0,   gy: 124, recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0 },
-  { voxelSize: 15.0,  gy: 56,  recenterStep: 240,  castShadow: true,  receiveShadow: true,  holeMargin: 10 },
-  { voxelSize: 45.0,  gy: 52,  recenterStep: 720,  castShadow: false, receiveShadow: false, holeMargin: 35 },
-  { voxelSize: 140.0, gy: 52,  recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 110 },
+  { voxelSize: 15.0,  gy: 84,  recenterStep: 240,  castShadow: true,  receiveShadow: true,  holeMargin: 30 },
+  { voxelSize: 45.0,  gy: 52,  recenterStep: 720,  castShadow: false, receiveShadow: false, holeMargin: 90 },
+  { voxelSize: 140.0, gy: 52,  recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 280 },
 ];
 
 const COMPUTE_WGSL = /* wgsl */ `
@@ -841,11 +841,13 @@ export class GPUClipmapTerrain {
     pass.setPipeline(this.pipeDensity);
     pass.dispatchWorkgroups(wx3, wy3, wz3);
 
-    // 2. 2-Pass GPU Thin-Sheet & Spike Pruner (A -> B -> A)
-    pass.setPipeline(this.pipePruneAB);
-    pass.dispatchWorkgroups(wx3, wy3, wz3);
-    pass.setPipeline(this.pipePruneBA);
-    pass.dispatchWorkgroups(wx3, wy3, wz3);
+    // 2. 2-Pass GPU Thin-Sheet & Spike Pruner on Ring 0 only (coarse rings 15m-140m would otherwise erode real 20m+ ridges/bridges!)
+    if (ring.index === 0) {
+      pass.setPipeline(this.pipePruneAB);
+      pass.dispatchWorkgroups(wx3, wy3, wz3);
+      pass.setPipeline(this.pipePruneBA);
+      pass.dispatchWorkgroups(wx3, wy3, wz3);
+    }
 
     // 3. GPU Parallel Bedrock Grounding Pass (100% eliminates floating rock islands!)
     pass.setPipeline(this.pipeSeedGnd);
