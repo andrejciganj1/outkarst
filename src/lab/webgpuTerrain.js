@@ -3,7 +3,7 @@
 // 100% on the GPU via WGSL compute shaders + drawIndirect (zero CPU readback!).
 
 const GX = 192;
-const GY = 40;
+const GY = 52;
 const GZ = 192;
 const MAX_VERTS = 2_400_000; // 2.4M verts * 32 bytes = 76.8 MB (well within 128 MB WebGPU limit)
 
@@ -11,7 +11,7 @@ const COMPUTE_WGSL = /* wgsl */ `
 struct Params {
   origin: vec4<f32>,   // x, localYMin, z, voxelSizeXZ
   dims: vec4<u32>,     // GX, GY, GZ, maxVerts
-  tunables: vec4<f32>, // localYStep, verticality, openBasins, caveScale
+  tunables: vec4<f32>, // localYStep, verticality, openBasins, midRelief
 };
 
 struct Vertex {
@@ -124,9 +124,28 @@ fn getMacroElevation(x: f32, z: f32) -> f32 {
   return max(10.0, macroY);
 }
 
+// Layer 2: Mid-Scale Massif / Verticality Envelope (~350m-1.4km scale)
+// Sits between the km-scale continent (Layer 1) and the small-scale 3D karst (Layer 3),
+// varying local ceiling height wildly from ~55m low passes up to ~420m jagged peaks & ridges!
+fn getMidScaleCeiling(x: f32, z: f32, proximityCalm: f32) -> f32 {
+  let midRelief = params.tunables.w;
+  // Ridged multifractal massifs (sharp alpine/karst spines)
+  let ridge1 = 1.0 - abs(fbm2(x * 0.00085 + 7.1, z * 0.00085 - 4.3, 3));
+  let massif = pow(clamp(ridge1, 0.0, 1.0), 1.85);
+  // Secondary varied summit domes & crags (~450m scale)
+  let crag = pow(clamp(fbm2(x * 0.0021 - 2.4, z * 0.0021 + 8.9, 2) * 0.5 + 0.5, 0.0, 1.0), 1.45);
+  // Broad regional verticality pockets (~1.1km scale)
+  let pocket = smoothstep(-0.45, 0.55, fbm2(x * 0.00055 - 11.2, z * 0.00055 + 3.7, 2));
+
+  let diverseCeiling = 55.0 + (massif * 235.0 + crag * 125.0) * (0.35 + 0.65 * pocket);
+  let flatCeiling = 210.0;
+  let blended = mix(flatCeiling, diverseCeiling, clamp(midRelief, 0.0, 1.8));
+  // Taper down smoothly near the Arbiter so the final approach stays stark and exposed
+  return clamp(mix(95.0, blended, 0.25 + 0.75 * proximityCalm), 48.0, 435.0);
+}
+
 fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
   if (localY <= -2.0) { return 2.5; }
-  if (localY >= 210.0) { return -1.8; }
 
   let rSanctum = length(vec2<f32>(x, z + 9500.0));
   if (rSanctum < 190.0) {
@@ -137,10 +156,13 @@ fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
   let vert = (0.24 + tVert * 1.08) * params.tunables.y;
   let proximityCalm = smoothstep(220.0, 6200.0, rSanctum);
 
-  let yNorm = localY / 210.0;
-  let baseSlope = (0.62 - yNorm * (1.02 / max(0.24, vert))) * 1.48;
+  let localCeiling = getMidScaleCeiling(x, z, proximityCalm);
+  if (localY >= localCeiling + 22.0) { return -1.8; }
 
-  let caveScale = params.tunables.w;
+  let yNorm = localY / localCeiling;
+  let baseSlope = (0.66 - yNorm * (1.02 / max(0.24, vert))) * 1.48;
+
+  let caveScale = 1.60;
   let scale = 0.011 / caveScale;
 
   let warpX = fbm3(x * 0.0055, localY * 0.0055, z * 0.0055, 45.1) * 32.0 * proximityCalm;
@@ -157,17 +179,17 @@ fn sampleDensityLocal(x: f32, localY: f32, z: f32) -> f32 {
 
   var d = baseSlope + macroRock + strataTerm;
 
-  let upperCaveTaper = 1.0 - smoothstep(85.0, 145.0, localY) * 0.70;
+  let upperCaveTaper = 1.0 - smoothstep(0.45, 0.85, yNorm) * 0.72;
   let gScale = 0.028 / caveScale;
   let g1 = gyroid(wx * gScale, localY * gScale * 1.15, wz * gScale);
-  let lowTunnelBoost = 1.0 + max(0.0, 1.0 - localY / 95.0) * 0.45;
+  let lowTunnelBoost = 1.0 + max(0.0, 1.0 - localY / 110.0) * 0.45;
   let gyroidCarve = (0.58 - abs(g1)) * 1.15 * 0.92 * lowTunnelBoost * upperCaveTaper * (0.35 + 0.65 * proximityCalm);
   d = d - max(0.0, gyroidCarve);
 
   let wA = fbm3(x * scale, localY * scale * 0.9, z * scale, 143.0);
   let wB = fbm3(x * scale + 31.4, localY * scale * 0.9 - 12.7, z * scale + 19.2, 253.0);
   let wormDist = length(vec2<f32>(wA, wB));
-  let lowBoost = select(1.0, 1.25, localY < 80.0);
+  let lowBoost = select(1.0, 1.25, localY < 90.0);
   let tunnelRadius = (0.24 + 0.36 * 0.26) * lowBoost * (0.45 + 0.55 * upperCaveTaper);
   if (wormDist < tunnelRadius) {
     d = d - (1.0 - wormDist / tunnelRadius) * 2.3 * (0.35 + 0.65 * upperCaveTaper);
@@ -573,7 +595,7 @@ async function initWebGPULab() {
   });
 
   // Camera & interactive controls
-  const cam = { x: 0, y: 1120, z: 10500, yaw: 0, pitch: -0.22, speed: 320 };
+  const cam = { x: 0, y: 1280, z: 10500, yaw: 0, pitch: -0.24, speed: 360 };
   const keys = {};
   window.addEventListener('keydown', (e) => { keys[e.code] = true; });
   window.addEventListener('keyup', (e) => { keys[e.code] = false; });
@@ -589,6 +611,8 @@ async function initWebGPULab() {
 
   const slVoxel = document.getElementById('sl-voxel');
   const valVoxel = document.getElementById('val-voxel');
+  const slMid = document.getElementById('sl-mid');
+  const valMid = document.getElementById('val-mid');
   const slVert = document.getElementById('sl-vert');
   const valVert = document.getElementById('val-vert');
   const slBasin = document.getElementById('sl-basin');
@@ -601,24 +625,26 @@ async function initWebGPULab() {
 
   async function rebuildOnGPU() {
     const voxelSize = parseFloat(slVoxel.value);
+    const midRelief = parseFloat(slMid.value);
     const vertScale = parseFloat(slVert.value);
     const openBasins = parseFloat(slBasin.value);
     const spanKm = ((GX * voxelSize) / 1000).toFixed(1);
     valVoxel.textContent = `${voxelSize}m (${spanKm} km)`;
+    valMid.textContent = midRelief.toFixed(2);
     valVert.textContent = vertScale.toFixed(2);
     valBasin.textContent = openBasins.toFixed(2);
 
     const originX = cam.x - (GX * voxelSize) * 0.5;
     const originZ = cam.z - (GZ * voxelSize) * 0.5;
     const localYMin = -8.0;
-    const localYStep = 220.0 / (GY - 1);
+    const localYStep = 450.0 / (GY - 1);
 
     const pData = new ArrayBuffer(48);
     const f32 = new Float32Array(pData);
     const u32 = new Uint32Array(pData);
     f32[0] = originX; f32[1] = localYMin; f32[2] = originZ; f32[3] = voxelSize;
     u32[4] = GX; u32[5] = GY; u32[6] = GZ; u32[7] = MAX_VERTS;
-    f32[8] = localYStep; f32[9] = vertScale; f32[10] = openBasins; f32[11] = 1.60;
+    f32[8] = localYStep; f32[9] = vertScale; f32[10] = openBasins; f32[11] = midRelief;
 
     device.queue.writeBuffer(paramsBuf, 0, pData);
     device.queue.writeBuffer(indirectBuf, 0, new Uint32Array([0, 1, 0, 0]));
@@ -655,6 +681,7 @@ async function initWebGPULab() {
   }
 
   slVoxel.addEventListener('input', () => rebuildOnGPU());
+  slMid.addEventListener('input', () => rebuildOnGPU());
   slVert.addEventListener('input', () => rebuildOnGPU());
   slBasin.addEventListener('input', () => rebuildOnGPU());
   btnRecenter.addEventListener('click', () => rebuildOnGPU());
