@@ -1,4 +1,5 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { uniform, uv, normalView, positionViewDirection, dot, max, pow, smoothstep } from 'three/tsl';
 import { findTopSurfaceY, raymarchWorldDensity, SANCTUM_POS } from './volumetricWorld.js';
 
 // Colossal Astral Prism ("THE ARBITER") suspended 1.92 km above the Northern Sanctum!
@@ -125,47 +126,26 @@ export class Watcher {
     beamGeo.translate(0, -baseLen / 2, 0);
     beamGeo.rotateX(-Math.PI / 2);
 
+    const uBeamColor = uniform(new THREE.Color(0xffb866));
+    const uBeamOpacity = uniform(0.055);
     this.beamUniforms = {
-      uColor: { value: new THREE.Color(0xffb866) },
-      uOpacity: { value: 0.055 },
+      uColor: uBeamColor,
+      uOpacity: uBeamOpacity,
     };
 
-    this.beamMat = new THREE.ShaderMaterial({
-      uniforms: this.beamUniforms,
+    const edge = pow(max(0.0, dot(normalView.normalize(), positionViewDirection.normalize())), 2.4);
+    const baseFade = smoothstep(0.0, 0.24, uv().y);
+    const apexFade = smoothstep(1.0, 0.88, uv().y);
+
+    this.beamMat = new THREE.MeshBasicNodeMaterial({
       transparent: true,
       depthWrite: false,
       depthTest: true,
       blending: THREE.NormalBlending,
       side: THREE.FrontSide,
-      vertexShader: `
-        varying vec2 vUv;
-        varying vec3 vNormalView;
-        varying vec3 vViewPos;
-        void main() {
-          vUv = uv;
-          vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-          vViewPos = -mvPos.xyz;
-          vNormalView = normalize(normalMatrix * normal);
-          gl_Position = projectionMatrix * mvPos;
-        }
-      `,
-      fragmentShader: `
-        uniform vec3 uColor;
-        uniform float uOpacity;
-        varying vec2 vUv;
-        varying vec3 vNormalView;
-        varying vec3 vViewPos;
-        void main() {
-          vec3 N = normalize(vNormalView);
-          vec3 V = normalize(vViewPos);
-          float edge = pow(max(0.0, dot(N, V)), 2.4);
-          float baseFade = smoothstep(0.0, 0.24, vUv.y);
-          float apexFade = smoothstep(1.0, 0.88, vUv.y);
-          float alpha = edge * baseFade * apexFade * uOpacity;
-          gl_FragColor = vec4(uColor, alpha);
-        }
-      `,
     });
+    this.beamMat.colorNode = uBeamColor;
+    this.beamMat.opacityNode = edge.mul(baseFade).mul(apexFade).mul(uBeamOpacity);
     this.beamMesh = new THREE.Mesh(beamGeo, this.beamMat);
     this.apertureGroup.add(this.beamMesh);
 

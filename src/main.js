@@ -1,4 +1,24 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import {
+  uniform,
+  uv,
+  positionLocal,
+  normalView,
+  positionViewDirection,
+  vec3,
+  float,
+  sin,
+  atan2,
+  length,
+  dot,
+  abs,
+  pow,
+  exp,
+  smoothstep,
+  mix,
+  clamp,
+  mod,
+} from 'three/tsl';
 import { buildVolumetricWorld, SANCTUM_POS, SANCTUM_WIN_RADIUS, SPAWN_POS } from './volumetricWorld.js';
 import { Watcher } from './watcher.js';
 import { Player } from './player.js';
@@ -7,19 +27,17 @@ import { ShadowMinimap } from './minimap.js';
 import { LaserTowerManager } from './towers.js';
 
 // =========================================================
-// RENDERER & SCENE SETUP
+// WEBGPU RENDERER & SCENE SETUP
 // =========================================================
 const canvas = document.getElementById('game-canvas');
-const renderer = new THREE.WebGLRenderer({
+const renderer = new THREE.WebGPURenderer({
   canvas,
   antialias: true,
   powerPreference: 'high-performance',
 });
-// Cap Retina pixel ratio at 1.25x for smooth 60fps across the 20km world
 renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 renderer.toneMapping = THREE.LinearToneMapping;
 renderer.toneMappingExposure = 1.08;
 
@@ -122,53 +140,41 @@ const pulsarCorona = new THREE.Sprite(
 pulsarCorona.scale.set(2700, 2700, 1);
 pulsarGroup.add(pulsarCorona);
 
-// Swirling Shader Accretion Disk (white-cyan inner plasma -> electric sapphire -> deep violet rim)
-const pulsarUniforms = { uTime: { value: 0 } };
-const accretionMat = new THREE.ShaderMaterial({
-  uniforms: pulsarUniforms,
-  transparent: true,
-  depthWrite: false,
-  side: THREE.DoubleSide,
-  blending: THREE.AdditiveBlending,
-  fog: false,
-  vertexShader: `
-    varying vec2 vUv;
-    void main() {
-      vUv = uv * 2.0 - 1.0;
-      gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-    }
-  `,
-  fragmentShader: `
-    uniform float uTime;
-    varying vec2 vUv;
-    void main() {
-      float r = length(vUv);
-      if (r < 0.12 || r > 1.0) discard;
-      float angle = atan(vUv.y, vUv.x);
+// Swirling TSL Accretion Disk (white-cyan inner plasma -> electric sapphire -> deep violet rim)
+const uPulsarTime = uniform(0);
+const pulsarUniforms = { uTime: uPulsarTime };
+{
+  const p = uv().mul(2.0).sub(1.0);
+  const r = length(p);
+  const angle = atan2(p.y, p.x);
 
-      // Animated multi-arm relativistic plasma spiral
-      float spiral1 = 0.5 + 0.5 * sin(angle * 3.0 - r * 14.0 + uTime * 2.4);
-      float spiral2 = 0.5 + 0.5 * sin(angle * 5.0 - r * 22.0 + uTime * 3.8);
-      float streaks = mix(0.65, 1.35, spiral1 * 0.65 + spiral2 * 0.35);
+  const spiral1 = sin(angle.mul(3.0).sub(r.mul(14.0)).add(uPulsarTime.mul(2.4))).mul(0.5).add(0.5);
+  const spiral2 = sin(angle.mul(5.0).sub(r.mul(22.0)).add(uPulsarTime.mul(3.8))).mul(0.5).add(0.5);
+  const streaks = mix(0.65, 1.35, spiral1.mul(0.65).add(spiral2.mul(0.35)));
 
-      // Smooth inner and outer radial feathering
-      float innerFade = smoothstep(0.12, 0.24, r);
-      float outerFade = pow(1.0 - smoothstep(0.22, 1.0, r), 1.75);
-      float alpha = innerFade * outerFade * streaks * 0.72;
+  const innerFade = smoothstep(0.12, 0.24, r);
+  const outerFade = pow(float(1.0).sub(smoothstep(0.22, 1.0, r)), 1.75);
+  const alpha = clamp(innerFade.mul(outerFade).mul(streaks).mul(0.72), 0.0, 0.9);
 
-      vec3 colInner = vec3(0.95, 0.99, 1.0);
-      vec3 colMid   = vec3(0.28, 0.78, 1.0);
-      vec3 colOuter = vec3(0.32, 0.22, 0.85);
-      vec3 col = mix(colInner, colMid, smoothstep(0.15, 0.45, r));
-      col = mix(col, colOuter, smoothstep(0.45, 0.92, r));
+  const colInner = vec3(0.95, 0.99, 1.0);
+  const colMid   = vec3(0.28, 0.78, 1.0);
+  const colOuter = vec3(0.32, 0.22, 0.85);
+  const diskCol = mix(mix(colInner, colMid, smoothstep(0.15, 0.45, r)), colOuter, smoothstep(0.45, 0.92, r));
 
-      gl_FragColor = vec4(col * 1.15, clamp(alpha, 0.0, 0.9));
-    }
-  `,
-});
-const pulsarDisk = new THREE.Mesh(new THREE.PlaneGeometry(2500, 2500), accretionMat);
-pulsarDisk.rotation.x = Math.PI / 2;
-pulsarGroup.add(pulsarDisk);
+  const accretionMat = new THREE.MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+  });
+  accretionMat.colorNode = diskCol.mul(1.15);
+  accretionMat.opacityNode = alpha;
+
+  const pulsarDisk = new THREE.Mesh(new THREE.PlaneGeometry(2500, 2500), accretionMat);
+  pulsarDisk.rotation.x = Math.PI / 2;
+  pulsarGroup.add(pulsarDisk);
+}
 
 // Precessing spin rig for the twin relativistic magnetic polar jets
 const pulsarSpinRig = new THREE.Group();
@@ -178,157 +184,123 @@ const pulsarJetRig = new THREE.Group();
 pulsarJetRig.rotation.z = 0.22; // 12.6 deg magnetic axis misalignment -> authentic pulsar beam sweep!
 pulsarSpinRig.add(pulsarJetRig);
 
-// Volumetric Shader Relativistic Polar Jets (blazing pole core -> smooth fade into deep space)
+// Volumetric TSL Relativistic Polar Jets (blazing pole core -> smooth fade into deep space)
 const jetGeo = new THREE.CylinderGeometry(360, 28, 6800, 24, 1, true);
-const jetMat = new THREE.ShaderMaterial({
-  uniforms: pulsarUniforms,
-  transparent: true,
-  depthWrite: false,
-  side: THREE.DoubleSide,
-  blending: THREE.AdditiveBlending,
-  fog: false,
-  vertexShader: `
-    varying vec2 vUv;
-    varying vec3 vNormalView;
-    varying vec3 vViewDir;
-    void main() {
-      vUv = uv;
-      vec4 mvPos = modelViewMatrix * vec4(position, 1.0);
-      vNormalView = normalize(normalMatrix * normal);
-      vViewDir = normalize(-mvPos.xyz);
-      gl_Position = projectionMatrix * mvPos;
-    }
-  `,
-  fragmentShader: `
-    uniform float uTime;
-    varying vec2 vUv;
-    varying vec3 vNormalView;
-    varying vec3 vViewDir;
-    void main() {
-      // vUv.y = 0 at stellar pole, 1 at far tip in deep space
-      float edgeSoft = pow(abs(dot(normalize(vNormalView), normalize(vViewDir))), 1.35);
-      float baseFade = smoothstep(0.0, 0.04, vUv.y);
-      float tipFade = pow(1.0 - smoothstep(0.05, 1.0, vUv.y), 2.1);
+{
+  const vy = uv().y;
+  const edgeSoft = pow(abs(dot(normalView.normalize(), positionViewDirection.normalize())), 1.35);
+  const baseFade = smoothstep(0.0, 0.04, vy);
+  const tipFade = pow(float(1.0).sub(smoothstep(0.05, 1.0, vy)), 2.1);
+  const pulse = sin(vy.mul(26.0).sub(uPulsarTime.mul(7.5))).mul(0.20).add(0.80);
+  const coreBeam = exp(vy.mul(-4.5));
 
-      // Outward-streaming relativistic plasma pulses
-      float pulse = 0.80 + 0.20 * sin(vUv.y * 26.0 - uTime * 7.5);
-      float coreBeam = exp(-vUv.y * 4.5);
+  const jetMat = new THREE.MeshBasicNodeMaterial({
+    transparent: true,
+    depthWrite: false,
+    side: THREE.DoubleSide,
+    blending: THREE.AdditiveBlending,
+    fog: false,
+  });
+  jetMat.colorNode = mix(vec3(0.35, 0.80, 1.0), vec3(0.95, 0.99, 1.0), coreBeam);
+  jetMat.opacityNode = clamp(edgeSoft.mul(baseFade).mul(tipFade).mul(pulse).mul(coreBeam.mul(0.42).add(0.58)), 0.0, 0.92);
 
-      vec3 col = mix(vec3(0.35, 0.80, 1.0), vec3(0.95, 0.99, 1.0), coreBeam);
-      float alpha = edgeSoft * baseFade * tipFade * pulse * (0.58 + coreBeam * 0.42);
-      gl_FragColor = vec4(col, clamp(alpha, 0.0, 0.92));
-    }
-  `,
-});
+  const jetTop = new THREE.Mesh(jetGeo, jetMat);
+  jetTop.position.y = 3400;
+  pulsarJetRig.add(jetTop);
 
-const jetTop = new THREE.Mesh(jetGeo, jetMat);
-jetTop.position.y = 3400;
-pulsarJetRig.add(jetTop);
-
-const jetBot = new THREE.Mesh(jetGeo, jetMat);
-jetBot.position.y = -3400;
-jetBot.rotation.x = Math.PI;
-pulsarJetRig.add(jetBot);
+  const jetBot = new THREE.Mesh(jetGeo, jetMat);
+  jetBot.position.y = -3400;
+  jetBot.rotation.x = Math.PI;
+  pulsarJetRig.add(jetBot);
+}
 
 scene.add(pulsarGroup);
 
-// Pre-baked Procedural Cosmic Nebula Cubemap Sky (renders the 8-octave 3D FBM nebula ONCE at boot
-// into a 512x512x6 CubeTexture -> ~40x faster GPU sky rendering with zero far-clipping!)
+// Pre-painted Equirectangular Cosmic Nebula Sky Texture (zero runtime noise cost, native WebGPU!)
 {
-  const skyBakeGeo = new THREE.SphereGeometry(100, 24, 16);
-  const skyBakeMat = new THREE.ShaderMaterial({
-    side: THREE.BackSide,
-    depthTest: false,
-    depthWrite: false,
-    fog: false,
-    uniforms: {
-      uPulsarDir: { value: pulsarDir.clone() },
-    },
-    vertexShader: `
-      varying vec3 vDir;
-      void main() {
-        vDir = normalize(position);
-        gl_Position = projectionMatrix * modelViewMatrix * vec4(position, 1.0);
-      }
-    `,
-    fragmentShader: `
-      uniform vec3 uPulsarDir;
-      varying vec3 vDir;
+  const w = 512;
+  const h = 256;
+  const skyCanvas = document.createElement('canvas');
+  skyCanvas.width = w;
+  skyCanvas.height = h;
+  const ctx = skyCanvas.getContext('2d');
+  const img = ctx.createImageData(w, h);
+  const data = img.data;
 
-      float hash(vec3 p) {
-        p = fract(p * 0.3183099 + 0.1);
-        p *= 17.0;
-        return fract(p.x * p.y * p.z * (p.x + p.y + p.z));
-      }
+  const hash3 = (x, y, z) => {
+    const n = Math.sin(x * 127.1 + y * 311.7 + z * 74.7) * 43758.5453123;
+    return n - Math.floor(n);
+  };
+  const noise3 = (x, y, z) => {
+    const ix = Math.floor(x), iy = Math.floor(y), iz = Math.floor(z);
+    const fx = x - ix, fy = y - iy, fz = z - iz;
+    const ux = fx * fx * (3 - 2 * fx), uy = fy * fy * (3 - 2 * fy), uz = fz * fz * (3 - 2 * fz);
+    const nx00 = hash3(ix, iy, iz) + (hash3(ix + 1, iy, iz) - hash3(ix, iy, iz)) * ux;
+    const nx10 = hash3(ix, iy + 1, iz) + (hash3(ix + 1, iy + 1, iz) - hash3(ix, iy + 1, iz)) * ux;
+    const nx01 = hash3(ix, iy, iz + 1) + (hash3(ix + 1, iy, iz + 1) - hash3(ix, iy, iz + 1)) * ux;
+    const nx11 = hash3(ix, iy + 1, iz + 1) + (hash3(ix + 1, iy + 1, iz + 1) - hash3(ix, iy + 1, iz + 1)) * ux;
+    return (nx00 + (nx10 - nx00) * uy) + ((nx01 + (nx11 - nx01) * uy) - (nx00 + (nx10 - nx00) * uy)) * uz;
+  };
+  const fbm3 = (x, y, z) => {
+    let v = 0, a = 0.5;
+    for (let i = 0; i < 3; i++) {
+      v += a * noise3(x, y, z);
+      x *= 2.05; y *= 2.05; z *= 2.05; a *= 0.5;
+    }
+    return v;
+  };
+  const ss = (e0, e1, x) => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
 
-      float noise(vec3 x) {
-        vec3 i = floor(x);
-        vec3 f = fract(x);
-        f = f * f * (3.0 - 2.0 * f);
-        return mix(
-          mix(mix(hash(i + vec3(0,0,0)), hash(i + vec3(1,0,0)), f.x),
-              mix(hash(i + vec3(0,1,0)), hash(i + vec3(1,1,0)), f.x), f.y),
-          mix(mix(hash(i + vec3(0,0,1)), hash(i + vec3(1,0,1)), f.x),
-              mix(hash(i + vec3(0,1,1)), hash(i + vec3(1,1,1)), f.x), f.y),
-          f.z
-        );
-      }
+  for (let py = 0; py < h; py++) {
+    const phi = (py / (h - 1)) * Math.PI;
+    const dy = Math.cos(phi);
+    const sinPhi = Math.sin(phi);
+    const elev = Math.max(0, Math.min(1, dy));
+    const elevPow = Math.pow(elev, 0.55);
+    const baseR = 0.075 + (0.018 - 0.075) * elevPow;
+    const baseG = 0.102 + (0.024 - 0.102) * elevPow;
+    const baseB = 0.172 + (0.052 - 0.172) * elevPow;
 
-      float fbm(vec3 p) {
-        float v = 0.0;
-        float a = 0.5;
-        for (int i = 0; i < 4; i++) {
-          v += a * noise(p);
-          p *= 2.05;
-          a *= 0.5;
-        }
-        return v;
-      }
+    for (let px = 0; px < w; px++) {
+      const theta = (px / w) * Math.PI * 2;
+      const dx = -Math.cos(theta) * sinPhi;
+      const dz = Math.sin(theta) * sinPhi;
 
-      void main() {
-        vec3 d = normalize(vDir);
-        float elev = clamp(d.y, 0.0, 1.0);
+      const bandCoord = dy * 0.72 + dx * 0.48 - dz * 0.25;
+      const bandMask = Math.exp(-bandCoord * bandCoord * 7.5) * ss(-0.02, 0.25, dy);
+      const n1 = fbm3(dx * 3.4 + 1.2, dy * 3.4 + 0.5, dz * 3.4 - 0.8);
+      const n2 = fbm3(dx * 6.8 - 2.1 + n1 * 0.9, dy * 6.8 + 1.4 + n1 * 0.9, dz * 6.8 + 2.3 + n1 * 0.9);
+      const wisp = ss(0.36, 0.80, n1 * 0.55 + n2 * 0.45);
 
-        // Deep cosmic night zenith blending smoothly into the twilight-indigo mountain horizon
-        vec3 baseSky = mix(vec3(0.075, 0.102, 0.172), vec3(0.018, 0.024, 0.052), pow(elev, 0.55));
+      const tV = ss(0.32, 0.72, n1);
+      const tT = ss(0.48, 0.85, n2) * 0.65;
+      let nr = (0.10 + (0.24 - 0.10) * tV) * (1 - tT) + 0.07 * tT;
+      let ng = (0.14 + (0.10 - 0.14) * tV) * (1 - tT) + 0.22 * tT;
+      let nb = (0.30 + (0.28 - 0.30) * tV) * (1 - tT) + 0.28 * tT;
 
-        // Sweeping tilted galactic nebula band across the sky
-        float bandCoord = d.y * 0.72 + d.x * 0.48 - d.z * 0.25;
-        float bandMask = exp(-bandCoord * bandCoord * 7.5) * smoothstep(-0.02, 0.25, d.y);
+      const pDot = Math.max(0, dx * pulsarDir.x + dy * pulsarDir.y + dz * pulsarDir.z);
+      const pGlow = Math.pow(pDot, 6.0) * 0.55;
+      const wMul = wisp * (0.35 + bandMask * 0.95);
 
-        float n1 = fbm(d * 3.4 + vec3(1.2, 0.5, -0.8));
-        float n2 = fbm(d * 6.8 + vec3(-2.1, 1.4, 2.3) + n1 * 0.9);
-        float wisp = smoothstep(0.38, 0.82, n1 * 0.55 + n2 * 0.45);
+      const r = Math.min(1, baseR + nr * wMul + 0.10 * pGlow);
+      const g = Math.min(1, baseG + ng * wMul + 0.24 * pGlow);
+      const b = Math.min(1, baseB + nb * wMul + 0.42 * pGlow);
 
-        vec3 colIndigo = vec3(0.10, 0.14, 0.30);
-        vec3 colViolet = vec3(0.24, 0.10, 0.28);
-        vec3 colTeal   = vec3(0.07, 0.22, 0.28);
-
-        vec3 nebColor = mix(colIndigo, colViolet, smoothstep(0.32, 0.72, n1));
-        nebColor = mix(nebColor, colTeal, smoothstep(0.48, 0.85, n2) * 0.65);
-
-        // Subtle wide atmospheric cyan glow surrounding the blazing Pulsar in the SW sky
-        float pulsarDot = max(0.0, dot(d, normalize(uPulsarDir)));
-        vec3 pulsarScatter = vec3(0.10, 0.24, 0.42) * pow(pulsarDot, 6.0) * 0.55;
-
-        vec3 col = baseSky + nebColor * wisp * (0.35 + bandMask * 0.95) + pulsarScatter;
-        gl_FragColor = vec4(col, 1.0);
-      }
-    `,
-  });
-
-  const skyBakeScene = new THREE.Scene();
-  skyBakeScene.add(new THREE.Mesh(skyBakeGeo, skyBakeMat));
-  const skyCubeRT = new THREE.WebGLCubeRenderTarget(512, {
-    generateMipmaps: false,
-    minFilter: THREE.LinearFilter,
-    magFilter: THREE.LinearFilter,
-  });
-  const skyCubeCam = new THREE.CubeCamera(1, 200, skyCubeRT);
-  skyCubeCam.update(renderer, skyBakeScene);
-  scene.background = skyCubeRT.texture;
-  skyBakeGeo.dispose();
-  skyBakeMat.dispose();
+      const idx = (py * w + px) * 4;
+      data[idx] = Math.round(Math.pow(r, 1 / 2.2) * 255);
+      data[idx + 1] = Math.round(Math.pow(g, 1 / 2.2) * 255);
+      data[idx + 2] = Math.round(Math.pow(b, 1 / 2.2) * 255);
+      data[idx + 3] = 255;
+    }
+  }
+  ctx.putImageData(img, 0, 0);
+  const skyTex = new THREE.CanvasTexture(skyCanvas);
+  skyTex.mapping = THREE.EquirectangularReflectionMapping;
+  skyTex.colorSpace = THREE.SRGBColorSpace;
+  scene.background = skyTex;
 }
 
 // Rich multi-tinted starfield (follows camera cleanly behind terrain)
@@ -376,12 +348,11 @@ let starFieldMesh;
   scene.add(starFieldMesh);
 }
 
-// Atmospheric cosmic dust motes wrapped continuously around the player everywhere on Outkarst!
+// Atmospheric cosmic dust motes wrapped continuously around the player everywhere on Outkarst (pure TSL!)
 const DUST_BOX = 220;
-const dustUniforms = {
-  uPlayerPos: { value: new THREE.Vector3() },
-  uTime: { value: 0 },
-};
+const uDustPlayerPos = uniform(new THREE.Vector3());
+const uDustTime = uniform(0);
+const dustUniforms = { uPlayerPos: uDustPlayerPos, uTime: uDustTime };
 const dustCount = 650;
 const dustGeo = new THREE.BufferGeometry();
 const dustPositions = new Float32Array(dustCount * 3);
@@ -391,37 +362,18 @@ for (let i = 0; i < dustCount; i++) {
   dustPositions[i * 3 + 2] = Math.random() * DUST_BOX;
 }
 dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
-const dustMat = new THREE.ShaderMaterial({
-  uniforms: dustUniforms,
+const boxVec = vec3(DUST_BOX, DUST_BOX * 0.5, DUST_BOX);
+const driftVec = vec3(uDustTime.mul(0.9), sin(uDustTime.mul(0.35).add(positionLocal.x.mul(0.1))).mul(1.6), uDustTime.mul(0.45));
+const dustRel = mod(positionLocal.add(driftVec).sub(uDustPlayerPos).add(boxVec.mul(0.5)), boxVec).sub(boxVec.mul(0.5));
+const dustDist = length(dustRel);
+const dustMat = new THREE.PointsNodeMaterial({
   transparent: true,
   depthWrite: false,
-  vertexShader: `
-    uniform vec3 uPlayerPos;
-    uniform float uTime;
-    varying float vAlpha;
-    void main() {
-      vec3 box = vec3(${DUST_BOX.toFixed(1)}, ${(DUST_BOX * 0.5).toFixed(1)}, ${DUST_BOX.toFixed(1)});
-      vec3 drift = vec3(uTime * 0.9, sin(uTime * 0.35 + position.x * 0.1) * 1.6, uTime * 0.45);
-      vec3 rel = mod(position + drift - uPlayerPos + box * 0.5, box) - box * 0.5;
-      vec3 worldPos = uPlayerPos + rel;
-      vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
-      float dist = length(rel);
-      vAlpha = smoothstep(105.0, 28.0, dist) * smoothstep(2.0, 10.0, dist) * 0.34;
-      gl_PointSize = clamp(160.0 / max(1.0, -mvPos.z), 1.0, 3.6);
-      gl_Position = projectionMatrix * mvPos;
-    }
-  `,
-  fragmentShader: `
-    varying float vAlpha;
-    void main() {
-      vec2 c = gl_PointCoord - 0.5;
-      float r = dot(c, c);
-      if (r > 0.25) discard;
-      float soft = smoothstep(0.25, 0.04, r);
-      gl_FragColor = vec4(0.76, 0.86, 0.98, vAlpha * soft);
-    }
-  `,
+  size: 2.2,
 });
+dustMat.positionNode = uDustPlayerPos.add(dustRel);
+dustMat.colorNode = vec3(0.76, 0.86, 0.98);
+dustMat.opacityNode = smoothstep(105.0, 28.0, dustDist).mul(smoothstep(2.0, 10.0, dustDist)).mul(0.32);
 const dustPoints = new THREE.Points(dustGeo, dustMat);
 dustPoints.frustumCulled = false;
 scene.add(dustPoints);
@@ -1012,24 +964,23 @@ function setLoadingProgress(pct, label) {
 }
 
 async function bootGame() {
-  setLoadingProgress(10, 'GENERATING 20 KM CONTINENTAL HORIZON...');
-  await nextFrame();
-  world = buildVolumetricWorld(scene);
-
-  // Kick off parallel Web Worker meshing for ALL 4 LOD tiers (0m -> 8.8 km radius = 17.6 km diameter!)
-  world.ensureChunksAround(SPAWN_POS.x, SPAWN_POS.z);
-  let guard = 0;
-  while (!world.isAllChunksReady() && guard < 300) {
-    guard++;
-    const frac = world.getLoadFraction();
-    setLoadingProgress(
-      Math.round(16 + frac * 54),
-      `SCULPTING 17.6 KM 3D TERRAIN (${world.getLoadedChunkCount()} CHUNKS)...`
-    );
-    await new Promise((r) => setTimeout(r, 25));
+  if (!navigator.gpu) {
+    setLoadingProgress(0, 'WEBGPU REQUIRED — PLEASE USE CHROME, EDGE, OR SAFARI 18+');
+    return;
   }
 
-  setLoadingProgress(72, 'AWAKENING THE ARBITER PRISM...');
+  setLoadingProgress(12, 'INITIALIZING WEBGPU COMPUTE ENGINE...');
+  await renderer.init();
+
+  setLoadingProgress(28, 'COMPILING 4-RING GPU CLIPMAP PIPELINES...');
+  await nextFrame();
+  world = buildVolumetricWorld(scene, renderer);
+
+  setLoadingProgress(52, 'DISPATCHING 17.6 KM 3D TERRAIN ON GPU...');
+  await nextFrame();
+  world.ensureChunksAround(SPAWN_POS.x, SPAWN_POS.z);
+
+  setLoadingProgress(70, 'AWAKENING THE ARBITER PRISM...');
   await nextFrame();
   watcher = new Watcher(scene, world);
 
@@ -1046,7 +997,7 @@ async function bootGame() {
     laserTowers.towers
   );
 
-  setLoadingProgress(100, 'READY');
+  setLoadingProgress(100, 'READY (WEBGPU)');
   await nextFrame();
 
   refreshSaveButtons();

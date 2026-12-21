@@ -1,4 +1,4 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
 import { findTopSurfaceY, raymarchWorldDensity } from './volumetricWorld.js';
 
 export const TOWER_RANGE = 1000; // 1.0 km laser engagement range

@@ -1,4 +1,6 @@
-import * as THREE from 'three';
+import * as THREE from 'three/webgpu';
+import { uniform, attribute, positionLocal, vec3, length, smoothstep, mix } from 'three/tsl';
+import { GPUClipmapTerrain } from './gpuTerrain.js';
 import {
   WORLD_HALF_X,
   WORLD_HALF_Z,
@@ -11,18 +13,6 @@ import {
   CELLS_Y,
   VOXEL_SIZE,
   CHUNK_WORLD_SIZE,
-  LOD1_CELLS_XZ,
-  LOD1_CELLS_Y,
-  LOD1_VOXEL_SIZE,
-  LOD1_CHUNK_SIZE,
-  LOD2_CELLS_XZ,
-  LOD2_CELLS_Y,
-  LOD2_VOXEL_SIZE,
-  LOD2_CHUNK_SIZE,
-  LOD3_CELLS_XZ,
-  LOD3_CELLS_Y,
-  LOD3_VOXEL_SIZE,
-  LOD3_CHUNK_SIZE,
   getMacroElevation,
   getVerticalityFactor,
   sampleColumnContext,
@@ -44,8 +34,6 @@ export {
   CHUNK_WORLD_SIZE,
   getMacroElevation,
   getVerticalityFactor,
-  sampleColumnContext,
-  sampleWorldDensityWithColumn,
   sampleWorldDensity,
   findTopSurfaceY,
   raymarchWorldDensity,
@@ -53,16 +41,6 @@ export {
 
 export const SPAWN_POS = new THREE.Vector3(SPAWN_X, 0, SPAWN_Z);
 export const SANCTUM_POS = new THREE.Vector3(SANCTUM_X, 0, SANCTUM_Z);
-
-// Exact nested 2x2 radii:
-//   LOD0 (110m): 3x3 LOD1 cells = 6x6 chunks (~330m radius)
-//   LOD1 (220m): 5x5 LOD2 cells = 10x10 chunks (~1.1 km radius)
-//   LOD2 (440m): 5x5 LOD3 cells = 10x10 chunks (~2.2 km radius)
-//   LOD3 (880m): circular radius 10 (~8.8 km radius = 17.6 km diameter of real 3D volumetric terrain!)
-const VIEW_RADIUS_LOD1_FOR_LOD0 = 1;
-const VIEW_RADIUS_LOD2_FOR_LOD1 = 2;
-const VIEW_RADIUS_LOD3_FOR_LOD2 = 2;
-const LOD3_VIEW_RADIUS = 10;
 
 function createRng(seed) {
   let s = seed >>> 0;
@@ -79,36 +57,38 @@ const _cWarm = new THREE.Color(0x8a5b42);
 const _cDeep = new THREE.Color(0x212d38);
 const _cAsh = new THREE.Color(0x262832);
 
-function createGeoFromData(data) {
+function createCollisionMeshFromData(data, mat) {
   if (!data || !data.positions || data.positions.length === 0) return null;
   const geo = new THREE.BufferGeometry();
   geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-  geo.setAttribute('color', new THREE.BufferAttribute(data.colors, 3));
-  geo.computeVertexNormals();
-  return geo;
+  geo.computeBoundingSphere();
+  const mesh = new THREE.Mesh(geo, mat);
+  mesh.visible = false; // Invisible CPU collision proxy — visual terrain is 100% GPU-resident!
+  mesh.matrixAutoUpdate = false;
+  mesh.updateMatrix();
+  mesh.updateMatrixWorld(true);
+  return mesh;
 }
 
 // =========================================================
-// BUILD THE UNIFIED 20 KM 4-TIER VOLUMETRIC WORLD
+// BUILD THE UNIFIED 20 KM WEBGPU VOLUMETRIC WORLD
 // =========================================================
-export function buildVolumetricWorld(scene) {
+export function buildVolumetricWorld(scene, renderer) {
   const rng = createRng(99103);
 
-  const terrainMat = new THREE.MeshStandardMaterial({
+  // 1. 4-Ring GPU-Resident Clipmap 3D Terrain (0m -> 17.6 km diameter in 4 drawIndirect calls!)
+  const terrainMat = new THREE.MeshStandardNodeMaterial({
     vertexColors: true,
     roughness: 0.92,
     metalness: 0.05,
     flatShading: true,
     side: THREE.FrontSide,
-    shadowSide: THREE.DoubleSide,
   });
 
-  // 1. Far-Range Continental Horizon Mesh (~8.8km -> 20km):
-  //    Inside the active 8.8km 3D volumetric zone, vertices stay below bedrock (macroY - 24);
-  //    beyond 7.8km -> 9.2km they smoothly rise to approximate ridge height out to 20km!
-  const macroUniforms = {
-    uPlayerPos: { value: new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z) },
-  };
+  const gpuTerrain = new GPUClipmapTerrain(renderer, scene, terrainMat);
+
+  // 2. Far-Range Continental Horizon Mesh (~8.8km -> 20km) using pure TSL NodeMaterial
+  const uPlayerPos = uniform(new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z));
   {
     const macroGeo = new THREE.PlaneGeometry(14800, 23600, 180, 280);
     macroGeo.rotateX(-Math.PI / 2);
@@ -137,322 +117,98 @@ export function buildVolumetricWorld(scene) {
     macroGeo.setAttribute('aBaseY', new THREE.BufferAttribute(baseYs, 1));
     macroGeo.computeVertexNormals();
 
-    const macroMat = new THREE.MeshStandardMaterial({
+    const dCamMacro = length(positionLocal.xz.sub(uPlayerPos.xz));
+    const lodMacroFade = smoothstep(7800.0, 9200.0, dCamMacro);
+    const morphedY = mix(attribute('aBaseY', 'float'), positionLocal.y, lodMacroFade);
+
+    const macroMat = new THREE.MeshStandardNodeMaterial({
       vertexColors: true,
       roughness: 0.95,
       metalness: 0.04,
       flatShading: true,
       side: THREE.FrontSide,
     });
-    macroMat.onBeforeCompile = (shader) => {
-      shader.uniforms.uPlayerPos = macroUniforms.uPlayerPos;
-      shader.vertexShader = shader.vertexShader
-        .replace(
-          '#include <common>',
-          `#include <common>
-           attribute float aBaseY;
-           uniform vec3 uPlayerPos;`
-        )
-        .replace(
-          '#include <begin_vertex>',
-          `#include <begin_vertex>
-           float dCamMacro = length(transformed.xz - uPlayerPos.xz);
-           float lodMacroFade = smoothstep(7800.0, 9200.0, dCamMacro);
-           transformed.y = mix(aBaseY, transformed.y, lodMacroFade);`
-        );
-    };
+    macroMat.positionNode = vec3(positionLocal.x, morphedY, positionLocal.z);
+
     const macroMesh = new THREE.Mesh(macroGeo, macroMat);
+    macroMesh.receiveShadow = false;
     macroMesh.matrixAutoUpdate = false;
     macroMesh.updateMatrix();
     scene.add(macroMesh);
   }
 
-  // 2. 4-Tier Parallel Web Worker 3D Volumetric Chunk Manager (0m -> 8.8 km radius = 17.6 km diameter!)
-  const lodMaps = [new Map(), new Map(), new Map(), new Map()]; // 0..3: "cx,cz" -> { cx, cz, mesh }
-  const chunks = lodMaps[0];
-  const lod1Chunks = lodMaps[1];
-  const lod2Chunks = lodMaps[2];
-  const lod3Chunks = lodMaps[3];
-  const inFlight = new Set(); // "lod:cx,cz"
-  const pendingJobs = [];     // sorted job queue for idle workers
+  // 3. Lightweight Invisible 3x3 CPU Collision Proxy Cache (exact mesh collision around player only!)
+  const collisionMat = new THREE.MeshBasicMaterial({ visible: false });
+  const collisionChunks = new Map(); // "cx,cz" -> { cx, cz, mesh }
+  const inFlightCol = new Set();
+  const pendingColJobs = [];
   const extraSolidGroups = [];
+  let lastColCx = NaN;
+  let lastColCz = NaN;
 
-  let activeBounds = {
-    minCx: 0, maxCx: -1, minCz: 0, maxCz: -1,
-    minLx: 0, maxLx: -1, minLz: 0, maxLz: -1,
-    minMx: 0, maxMx: -1, minMz: 0, maxMz: -1,
-    curNx: 0, curNz: 0,
-  };
-  let lastStreamCx = NaN;
-  let lastStreamCz = NaN;
-  let totalTargetChunks = 0;
-
-  function isLod1CoveredByLod0(lx, lz) {
-    return (
-      chunks.has(`${lx * 2},${lz * 2}`) &&
-      chunks.has(`${lx * 2 + 1},${lz * 2}`) &&
-      chunks.has(`${lx * 2},${lz * 2 + 1}`) &&
-      chunks.has(`${lx * 2 + 1},${lz * 2 + 1}`)
-    );
-  }
-
-  function isLod1CellLoaded(lx, lz) {
-    return lod1Chunks.has(`${lx},${lz}`) || isLod1CoveredByLod0(lx, lz);
-  }
-
-  function isLod2CoveredByLod1(mx, mz) {
-    return (
-      isLod1CellLoaded(mx * 2, mz * 2) &&
-      isLod1CellLoaded(mx * 2 + 1, mz * 2) &&
-      isLod1CellLoaded(mx * 2, mz * 2 + 1) &&
-      isLod1CellLoaded(mx * 2 + 1, mz * 2 + 1)
-    );
-  }
-
-  function isLod2CellLoaded(mx, mz) {
-    return lod2Chunks.has(`${mx},${mz}`) || isLod2CoveredByLod1(mx, mz);
-  }
-
-  function isLod3CoveredByLod2(nx, nz) {
-    return (
-      isLod2CellLoaded(nx * 2, nz * 2) &&
-      isLod2CellLoaded(nx * 2 + 1, nz * 2) &&
-      isLod2CellLoaded(nx * 2, nz * 2 + 1) &&
-      isLod2CellLoaded(nx * 2 + 1, nz * 2 + 1)
-    );
-  }
-
-  function isJobInBounds(lod, cx, cz) {
-    const b = activeBounds;
-    if (lod === 0) return cx >= b.minCx && cx <= b.maxCx && cz >= b.minCz && cz <= b.maxCz;
-    if (lod === 1) return cx >= b.minLx && cx <= b.maxLx && cz >= b.minLz && cz <= b.maxLz;
-    if (lod === 2) return cx >= b.minMx && cx <= b.maxMx && cz >= b.minMz && cz <= b.maxMz;
-    return Math.abs(cx - b.curNx) <= LOD3_VIEW_RADIUS + 1 && Math.abs(cz - b.curNz) <= LOD3_VIEW_RADIUS + 1;
-  }
-
-  function updateParentVisibility(lod, cx, cz) {
-    if (lod === 0) {
-      const lx = Math.floor(cx / 2), lz = Math.floor(cz / 2);
-      const r1 = lod1Chunks.get(`${lx},${lz}`);
-      if (r1?.mesh && isLod1CoveredByLod0(lx, lz)) r1.mesh.visible = false;
-      const mx = Math.floor(lx / 2), mz = Math.floor(lz / 2);
-      const r2 = lod2Chunks.get(`${mx},${mz}`);
-      if (r2?.mesh && isLod2CoveredByLod1(mx, mz)) r2.mesh.visible = false;
-      const nx = Math.floor(mx / 2), nz = Math.floor(mz / 2);
-      const r3 = lod3Chunks.get(`${nx},${nz}`);
-      if (r3?.mesh && isLod3CoveredByLod2(nx, nz)) r3.mesh.visible = false;
-    } else if (lod === 1) {
-      const mx = Math.floor(cx / 2), mz = Math.floor(cz / 2);
-      const r2 = lod2Chunks.get(`${mx},${mz}`);
-      if (r2?.mesh && isLod2CoveredByLod1(mx, mz)) r2.mesh.visible = false;
-      const nx = Math.floor(mx / 2), nz = Math.floor(mz / 2);
-      const r3 = lod3Chunks.get(`${nx},${nz}`);
-      if (r3?.mesh && isLod3CoveredByLod2(nx, nz)) r3.mesh.visible = false;
-    } else if (lod === 2) {
-      const nx = Math.floor(cx / 2), nz = Math.floor(cz / 2);
-      const r3 = lod3Chunks.get(`${nx},${nz}`);
-      if (r3?.mesh && isLod3CoveredByLod2(nx, nz)) r3.mesh.visible = false;
-    }
-  }
-
-  function installChunkMesh(lod, cx, cz, key, data) {
-    const map = lodMaps[lod];
-    if (map.has(key) || !isJobInBounds(lod, cx, cz)) return;
-
-    const geo = createGeoFromData(data);
-    let mesh = null;
-    if (geo) {
-      mesh = new THREE.Mesh(geo, terrainMat);
-      mesh.castShadow = lod === 0;
-      mesh.receiveShadow = lod <= 1; // LOD2/LOD3 are >1.1km away (outside 165m shadow frustum!)
-      if (lod === 1) mesh.visible = !isLod1CoveredByLod0(cx, cz);
-      else if (lod === 2) mesh.visible = !isLod2CoveredByLod1(cx, cz);
-      else if (lod === 3) mesh.visible = !isLod3CoveredByLod2(cx, cz);
-      mesh.matrixAutoUpdate = false;
-      mesh.updateMatrix();
-      scene.add(mesh);
-    }
-    map.set(key, { cx, cz, mesh });
-    updateParentVisibility(lod, cx, cz);
-  }
-
-  // Web Worker Pool (2..4 background threads -> zero main-thread stutter & ~3x faster 17.6km load!)
-  const workerCount = Math.min(4, Math.max(2, (navigator.hardwareConcurrency || 4) - 1));
-  const workers = [];
-  const idleWorkers = [];
-
-  function dispatchNextJob(worker) {
-    while (pendingJobs.length > 0) {
-      const job = pendingJobs.shift();
-      const jobTag = `${job.lod}:${job.key}`;
-      if (lodMaps[job.lod].has(job.key) || !isJobInBounds(job.lod, job.cx, job.cz)) {
-        inFlight.delete(jobTag);
-        continue;
-      }
-      worker.postMessage(job);
-      return;
-    }
-    idleWorkers.push(worker);
-  }
-
-  for (let i = 0; i < workerCount; i++) {
+  const colWorkers = [];
+  const idleColWorkers = [];
+  for (let i = 0; i < 2; i++) {
     const w = new Worker(new URL('./chunkWorker.js', import.meta.url), { type: 'module' });
     w.onmessage = (e) => {
-      const { lod, cx, cz, key, positions, colors } = e.data;
-      inFlight.delete(`${lod}:${key}`);
-      installChunkMesh(lod, cx, cz, key, positions ? { positions, colors } : null);
-      dispatchNextJob(w);
+      const { cx, cz, key, positions } = e.data;
+      inFlightCol.delete(key);
+      if (Math.abs(cx - lastColCx) <= 2 && Math.abs(cz - lastColCz) <= 2 && !collisionChunks.has(key)) {
+        const mesh = createCollisionMeshFromData(positions ? { positions } : null, collisionMat);
+        collisionChunks.set(key, { cx, cz, mesh });
+      }
+      if (pendingColJobs.length > 0) {
+        const next = pendingColJobs.shift();
+        w.postMessage(next);
+      } else {
+        idleColWorkers.push(w);
+      }
     };
-    workers.push(w);
-    idleWorkers.push(w);
+    colWorkers.push(w);
+    idleColWorkers.push(w);
   }
 
-  function viewPriority(dx, dz, lookX, lookZ) {
-    const dist = Math.hypot(dx, dz) || 0.001;
-    const dot = (dx * lookX + dz * lookZ) / dist;
-    const dirWeight = dot > 0 ? 1.0 - dot * 0.65 : 1.0 - dot * 0.35;
-    return dist * dirWeight;
-  }
-
-  function streamChunks(camX, camZ, lookX = 0, lookZ = -1, forceRescan = false) {
-    const curCx = Math.floor(camX / CHUNK_WORLD_SIZE);
-    const curCz = Math.floor(camZ / CHUNK_WORLD_SIZE);
-
-    if (!forceRescan && curCx === lastStreamCx && curCz === lastStreamCz) {
-      return;
-    }
-    lastStreamCx = curCx;
-    lastStreamCz = curCz;
-
-    const curLx = Math.floor(camX / LOD1_CHUNK_SIZE);
-    const curLz = Math.floor(camZ / LOD1_CHUNK_SIZE);
-    const curMx = Math.floor(camX / LOD2_CHUNK_SIZE);
-    const curMz = Math.floor(camZ / LOD2_CHUNK_SIZE);
-    const curNx = Math.floor(camX / LOD3_CHUNK_SIZE);
-    const curNz = Math.floor(camZ / LOD3_CHUNK_SIZE);
-
-    const minCx = (curLx - VIEW_RADIUS_LOD1_FOR_LOD0) * 2;
-    const maxCx = (curLx + VIEW_RADIUS_LOD1_FOR_LOD0) * 2 + 1;
-    const minCz = (curLz - VIEW_RADIUS_LOD1_FOR_LOD0) * 2;
-    const maxCz = (curLz + VIEW_RADIUS_LOD1_FOR_LOD0) * 2 + 1;
-
-    const minLx = (curMx - VIEW_RADIUS_LOD2_FOR_LOD1) * 2;
-    const maxLx = (curMx + VIEW_RADIUS_LOD2_FOR_LOD1) * 2 + 1;
-    const minLz = (curMz - VIEW_RADIUS_LOD2_FOR_LOD1) * 2;
-    const maxLz = (curMz + VIEW_RADIUS_LOD2_FOR_LOD1) * 2 + 1;
-
-    const minMx = (curNx - VIEW_RADIUS_LOD3_FOR_LOD2) * 2;
-    const maxMx = (curNx + VIEW_RADIUS_LOD3_FOR_LOD2) * 2 + 1;
-    const minMz = (curNz - VIEW_RADIUS_LOD3_FOR_LOD2) * 2;
-    const maxMz = (curNz + VIEW_RADIUS_LOD3_FOR_LOD2) * 2 + 1;
-
-    activeBounds = { minCx, maxCx, minCz, maxCz, minLx, maxLx, minLz, maxLz, minMx, maxMx, minMz, maxMz, curNx, curNz };
-
-    // Unload out-of-range chunks & refresh parent visibility across all 4 tiers
-    for (const [key, rec] of chunks.entries()) {
-      if (rec.cx < minCx || rec.cx > maxCx || rec.cz < minCz || rec.cz > maxCz) {
-        if (rec.mesh) { scene.remove(rec.mesh); rec.mesh.geometry.dispose(); }
-        chunks.delete(key);
-      }
-    }
-    for (const [key, rec] of lod1Chunks.entries()) {
-      if (rec.cx < minLx || rec.cx > maxLx || rec.cz < minLz || rec.cz > maxLz) {
-        if (rec.mesh) { scene.remove(rec.mesh); rec.mesh.geometry.dispose(); }
-        lod1Chunks.delete(key);
-      } else if (rec.mesh) {
-        rec.mesh.visible = !isLod1CoveredByLod0(rec.cx, rec.cz);
-      }
-    }
-    for (const [key, rec] of lod2Chunks.entries()) {
-      if (rec.cx < minMx || rec.cx > maxMx || rec.cz < minMz || rec.cz > maxMz) {
-        if (rec.mesh) { scene.remove(rec.mesh); rec.mesh.geometry.dispose(); }
-        lod2Chunks.delete(key);
-      } else if (rec.mesh) {
-        rec.mesh.visible = !isLod2CoveredByLod1(rec.cx, rec.cz);
-      }
-    }
-    for (const [key, rec] of lod3Chunks.entries()) {
-      if (Math.abs(rec.cx - curNx) > LOD3_VIEW_RADIUS + 1 || Math.abs(rec.cz - curNz) > LOD3_VIEW_RADIUS + 1) {
-        if (rec.mesh) { scene.remove(rec.mesh); rec.mesh.geometry.dispose(); }
-        lod3Chunks.delete(key);
-      } else if (rec.mesh) {
-        rec.mesh.visible = !isLod3CoveredByLod2(rec.cx, rec.cz);
-      }
-    }
-
-    // Rebuild prioritized pending queue (LOD0 -> LOD1 -> LOD2 -> LOD3, view-direction weighted)
-    pendingJobs.length = 0;
-    let targetCount = 0;
-
-    const queueJob = (lod, cx, cz, voxelSize, cellsXZ, cellsYBase, prio) => {
-      targetCount++;
-      const key = `${cx},${cz}`;
-      const tag = `${lod}:${key}`;
-      if (lodMaps[lod].has(key) || inFlight.has(tag)) return;
-      inFlight.add(tag);
-      pendingJobs.push({ lod, cx, cz, key, voxelSize, cellsXZ, cellsYBase, prio });
-    };
-
-    // LOD0 (priority band 0)
-    for (let cz = minCz; cz <= maxCz; cz++) {
-      for (let cx = minCx; cx <= maxCx; cx++) {
-        queueJob(0, cx, cz, VOXEL_SIZE, CELLS_XZ, CELLS_Y, viewPriority(cx - curCx, cz - curCz, lookX, lookZ));
-      }
-    }
-    // LOD1 (priority band 100)
-    for (let lz = minLz; lz <= maxLz; lz++) {
-      for (let lx = minLx; lx <= maxLx; lx++) {
-        if (!isLod1CoveredByLod0(lx, lz)) {
-          queueJob(1, lx, lz, LOD1_VOXEL_SIZE, LOD1_CELLS_XZ, LOD1_CELLS_Y, 100 + viewPriority(lx - curLx, lz - curLz, lookX, lookZ));
-        }
-      }
-    }
-    // LOD2 (priority band 200)
-    for (let mz = minMz; mz <= maxMz; mz++) {
-      for (let mx = minMx; mx <= maxMx; mx++) {
-        if (!isLod2CoveredByLod1(mx, mz)) {
-          queueJob(2, mx, mz, LOD2_VOXEL_SIZE, LOD2_CELLS_XZ, LOD2_CELLS_Y, 200 + viewPriority(mx - curMx, mz - curMz, lookX, lookZ));
-        }
-      }
-    }
-    // LOD3 (priority band 300 — circular 8.8 km radius = 17.6 km diameter!)
-    for (let dz = -LOD3_VIEW_RADIUS; dz <= LOD3_VIEW_RADIUS; dz++) {
-      for (let dx = -LOD3_VIEW_RADIUS; dx <= LOD3_VIEW_RADIUS; dx++) {
-        if (dx * dx + dz * dz > LOD3_VIEW_RADIUS * LOD3_VIEW_RADIUS + 4) continue;
-        const nx = curNx + dx;
-        const nz = curNz + dz;
-        if (!isLod3CoveredByLod2(nx, nz)) {
-          queueJob(3, nx, nz, LOD3_VOXEL_SIZE, LOD3_CELLS_XZ, LOD3_CELLS_Y, 300 + viewPriority(dx, dz, lookX, lookZ));
-        }
-      }
-    }
-
-    totalTargetChunks = Math.max(1, targetCount);
-    pendingJobs.sort((a, b) => a.prio - b.prio);
-
-    while (idleWorkers.length > 0 && pendingJobs.length > 0) {
-      dispatchNextJob(idleWorkers.pop());
-    }
-  }
-
-  // Synchronously ensure immediate 3x3 LOD0 chunks exist for instant collision on spawn/load
-  function ensureImmediateCollisionChunks(x, z) {
+  function updateCollisionCache(x, z, syncImmediate = false) {
     const curCx = Math.floor(x / CHUNK_WORLD_SIZE);
     const curCz = Math.floor(z / CHUNK_WORLD_SIZE);
+    if (!syncImmediate && curCx === lastColCx && curCz === lastColCz) return;
+    lastColCx = curCx;
+    lastColCz = curCz;
+
+    // Unload far collision chunks (> 2 chunks away)
+    for (const [key, rec] of collisionChunks.entries()) {
+      if (Math.abs(rec.cx - curCx) > 2 || Math.abs(rec.cz - curCz) > 2) {
+        if (rec.mesh) rec.mesh.geometry.dispose();
+        collisionChunks.delete(key);
+      }
+    }
+
+    pendingColJobs.length = 0;
     for (let dz = -1; dz <= 1; dz++) {
       for (let dx = -1; dx <= 1; dx++) {
         const cx = curCx + dx;
         const cz = curCz + dz;
         const key = `${cx},${cz}`;
-        if (!chunks.has(key)) {
+        if (collisionChunks.has(key)) continue;
+
+        if (syncImmediate) {
           const data = buildVolumetricChunkData(cx, cz, VOXEL_SIZE, CELLS_XZ, CELLS_Y);
-          installChunkMesh(0, cx, cz, key, data);
+          const mesh = createCollisionMeshFromData(data, collisionMat);
+          collisionChunks.set(key, { cx, cz, mesh });
+        } else if (!inFlightCol.has(key)) {
+          inFlightCol.add(key);
+          const job = { lod: 0, cx, cz, key, voxelSize: VOXEL_SIZE, cellsXZ: CELLS_XZ, cellsYBase: CELLS_Y };
+          if (idleColWorkers.length > 0) {
+            idleColWorkers.pop().postMessage(job);
+          } else {
+            pendingColJobs.push(job);
+          }
         }
       }
     }
   }
 
-  // 3. Fluorescent Green Subterranean Crystals + 3 Pooled Green PointLights
+  // 4. Fluorescent Green Subterranean Crystals + 3 Pooled Green PointLights
   const crystalLightAnchors = [];
   const greenCrystalMat = new THREE.MeshStandardMaterial({
     color: 0x4dff88,
@@ -502,7 +258,7 @@ export function buildVolumetricWorld(scene) {
     pooledCrystalLights.push(pl);
   }
 
-  // 4. Speed Surge Buffs (> 10 km from the Arbiter) & High-Jump Launch Pads
+  // 5. Speed Surge Buffs (> 10 km from the Arbiter) & High-Jump Launch Pads
   const speedBuffs = [];
   const jumpPads = [];
   const mapFeatures = { buffs: [], jumpPads: [] };
@@ -548,7 +304,7 @@ export function buildVolumetricWorld(scene) {
     mapFeatures.jumpPads.push({ x: jx, z: jz });
   }
 
-  // 5. THE SANCTUM & INVERTED OBSIDIAN PYLON AT (0, baseY, -9500)
+  // 6. THE SANCTUM & INVERTED OBSIDIAN PYLON AT (0, baseY, -9500)
   const sanctumGroup = new THREE.Group();
   const baseGroundY = getMacroElevation(SANCTUM_POS.x, SANCTUM_POS.z) + 10;
   sanctumGroup.position.set(SANCTUM_POS.x, baseGroundY, SANCTUM_POS.z);
@@ -558,7 +314,6 @@ export function buildVolumetricWorld(scene) {
     roughness: 0.45,
     metalness: 0.48,
     flatShading: true,
-    shadowSide: THREE.DoubleSide,
   });
 
   const sanctumPylons = [];
@@ -624,7 +379,7 @@ export function buildVolumetricWorld(scene) {
       const list = [];
       for (let dz = -1; dz <= 1; dz++) {
         for (let dx = -1; dx <= 1; dx++) {
-          const rec = chunks.get(`${curCx + dx},${curCz + dz}`);
+          const rec = collisionChunks.get(`${curCx + dx},${curCz + dz}`);
           if (rec?.mesh) list.push(rec.mesh);
         }
       }
@@ -640,21 +395,20 @@ export function buildVolumetricWorld(scene) {
       return list;
     },
     isAllChunksReady() {
-      return pendingJobs.length === 0 && inFlight.size === 0 && totalTargetChunks > 0;
+      return true;
     },
     getLoadedChunkCount() {
-      return chunks.size + lod1Chunks.size + lod2Chunks.size + lod3Chunks.size;
+      return 4;
     },
     getLoadFraction() {
-      if (totalTargetChunks <= 0) return 0;
-      return Math.min(1, this.getLoadedChunkCount() / totalTargetChunks);
+      return 1;
     },
     ensureChunksAround(x, z) {
-      macroUniforms.uPlayerPos.value.set(x, 0, z);
-      streamChunks(x, z, 0, -1, true);
-      ensureImmediateCollisionChunks(x, z);
+      uPlayerPos.value.set(x, 0, z);
+      gpuTerrain.update(x, z, true);
+      updateCollisionCache(x, z, true);
     },
-    update(dt, elapsed, playerPos, lookX = 0, lookZ = -1) {
+    update(dt, elapsed, playerPos) {
       updateTick++;
       altar.rotation.y = elapsed * 0.7;
       altar.position.y = 6.5 + Math.sin(elapsed * 2.1) * 0.65;
@@ -664,8 +418,9 @@ export function buildVolumetricWorld(scene) {
       if (playerPos) {
         const px = playerPos.x;
         const pz = playerPos.z;
-        macroUniforms.uPlayerPos.value.copy(playerPos);
-        streamChunks(px, pz, lookX, lookZ, false);
+        uPlayerPos.value.copy(playerPos);
+        gpuTerrain.update(px, pz, false);
+        updateCollisionCache(px, pz, false);
 
         if (updateTick % 5 === 0) {
           const maxD2 = 220 * 220;
