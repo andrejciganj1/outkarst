@@ -651,7 +651,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
         if (iz === sz - 1) { touchesSideMask |= 8; onSide = true; }
         if (onSide) {
           bSumX += originX + (ix - 1) * voxelSize;
-          bSumY += baseMacroY + (iy - 1) * voxelSize;
+          bSumY += cols[iz * sx + ix].macroY + baseMacroY + (iy - 1) * voxelSize;
           bSumZ += originZ + (iz - 1) * voxelSize;
           bCount++;
         }

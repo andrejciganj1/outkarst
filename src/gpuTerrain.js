@@ -850,7 +850,7 @@ export class GPUClipmapTerrain {
     pass.setPipeline(this.pipeSeedGnd);
     pass.dispatchWorkgroups(wx2, wz2, 1);
     pass.setPipeline(this.pipeSprdGnd);
-    const spreadIters = ring.index === 0 ? 24 : 16;
+    const spreadIters = ring.index === 0 ? 64 : 32;
     for (let it = 0; it < spreadIters; it++) {
       pass.dispatchWorkgroups(wx2, wz2, 1);
     }
