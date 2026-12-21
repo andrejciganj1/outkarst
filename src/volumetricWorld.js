@@ -368,7 +368,7 @@ export function buildVolumetricWorld(scene, renderer) {
     sanctumGroup.add(pMesh);
     sanctumPylons.push(pMesh);
   }
-  extraSolidGroups.push({ meshes: sanctumPylons, x: SANCTUM_POS.x, z: SANCTUM_POS.z, radiusSq: 90 * 90 });
+  extraSolidGroups.push({ meshes: sanctumPylons, x: SANCTUM_POS.x, z: SANCTUM_POS.z, radius: 90, radiusSq: 90 * 90 });
 
   const invertedPyramid = new THREE.Mesh(new THREE.ConeGeometry(160, 1250, 4), obsidianMat);
   invertedPyramid.rotation.x = Math.PI;
@@ -411,7 +411,21 @@ export function buildVolumetricWorld(scene, renderer) {
     altar,
     sanctumLight,
     registerExtraSolids(meshes, x = 0, z = 0, radius = 65) {
-      extraSolidGroups.push({ meshes, x, z, radiusSq: radius * radius });
+      extraSolidGroups.push({ meshes, x, z, radius, radiusSq: radius * radius });
+    },
+    getExtraSolidsNear(x, z, padRadius = 0) {
+      const list = [];
+      for (let i = 0; i < extraSolidGroups.length; i++) {
+        const g = extraSolidGroups[i];
+        const dx = x - g.x;
+        const dz = z - g.z;
+        const r = g.radius + padRadius;
+        if (dx * dx + dz * dz <= r * r) {
+          const ms = g.meshes;
+          for (let j = 0; j < ms.length; j++) list.push(ms[j]);
+        }
+      }
+      return list;
     },
     getCollisionMeshesNear(x, z) {
       const curCx = Math.floor(x / CHUNK_WORLD_SIZE);

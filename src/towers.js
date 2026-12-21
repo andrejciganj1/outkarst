@@ -49,6 +49,7 @@ export class LaserTowerManager {
     this.towers = [];
     this._tmpDir = new THREE.Vector3();
     this._tmpTarget = new THREE.Vector3();
+    this._losRaycaster = new THREE.Raycaster();
     this._losTick = 0;
 
     this.nearbyDisableTower = null; // Tower the player is currently standing on top of to disable
@@ -295,7 +296,7 @@ export class LaserTowerManager {
 
   /**
    * True 3D volumetric LOS check: ANY overhang, natural bridge, tunnel roof,
-   * Swiss-cheese cliff, or ridge blocks Laser Tower targeting & damage!
+   * Swiss-cheese cliff, ridge, Sanctum pylon, or other Laser Tower blocks targeting!
    */
   _hasLineOfSight(emitterPos, targetPos) {
     const dir = this._tmpDir.copy(targetPos).sub(emitterPos);
@@ -305,7 +306,19 @@ export class LaserTowerManager {
 
     const maxDist = dist - 1.2;
     const hit = raymarchWorldDensity(emitterPos, dir, 14, maxDist, null);
-    return hit < 0;
+    if (hit >= 0) return false;
+
+    const solids = this.world.getExtraSolidsNear(targetPos.x, targetPos.z, 30);
+    if (solids.length > 0 && dist > 18) {
+      const toEmitter = this._tmpTarget.copy(dir).negate();
+      this._losRaycaster.set(targetPos, toEmitter);
+      this._losRaycaster.near = 0.25;
+      this._losRaycaster.far = Math.min(dist - 15, 140);
+      if (this._losRaycaster.intersectObjects(solids, false).length > 0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   _clipBeamEnd(emitterPos, targetPos, outEnd, extendToTerrain = false) {

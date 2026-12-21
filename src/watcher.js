@@ -19,6 +19,7 @@ export class Watcher {
     this._tmpVec3 = new THREE.Vector3();
     this._beamHitPt = new THREE.Vector3();
     this._terrainHitPt = new THREE.Vector3();
+    this._losRaycaster = new THREE.Raycaster();
 
     this.state = 'PATROL';
     this.inReach = false;
@@ -242,7 +243,7 @@ export class Watcher {
 
   /**
    * True 3D volumetric line-of-sight check: any overhang, sky-bridge, tunnel roof,
-   * Swiss-cheese wall, or mountain peak with sampleWorldDensity > 0 blocks the Arbiter!
+   * Swiss-cheese wall, mountain peak, Laser Tower, or Sanctum pylon blocks the Arbiter!
    */
   _checkLineOfSight(playerHeadPos) {
     const dir = this._tmpVec1.copy(playerHeadPos).sub(EYE_POS);
@@ -250,7 +251,21 @@ export class Watcher {
     dir.divideScalar(dist);
     const maxDist = dist - 1.2;
     const hit = raymarchWorldDensity(EYE_POS, dir, 260, maxDist, null);
-    return hit < 0;
+    if (hit >= 0) return false;
+
+    // Also check nearby structures (Laser Towers & Sanctum obsidian pylons) for cover!
+    const solids = this.world.getExtraSolidsNear(playerHeadPos.x, playerHeadPos.z, 45);
+    if (solids.length > 0) {
+      // Cast from player toward the Arbiter (short range covers any tower/pylon shading the player)
+      const toEye = this._tmpVec2.copy(dir).negate();
+      this._losRaycaster.set(playerHeadPos, toEye);
+      this._losRaycaster.near = 0.25;
+      this._losRaycaster.far = Math.min(dist - 10, 160);
+      if (this._losRaycaster.intersectObjects(solids, false).length > 0) {
+        return false;
+      }
+    }
+    return true;
   }
 
   _raycastFocusBeam() {
