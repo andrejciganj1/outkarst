@@ -470,7 +470,7 @@ function refreshSaveButtons() {
     btnContinueTitle.classList.add('hidden');
     btnStart.classList.add('primary-btn');
     btnStart.classList.remove('secondary-btn');
-    btnStart.textContent = 'ENTER THE KARST';
+    btnStart.textContent = 'ENTER OUTKARST';
 
     btnLoadPause.classList.add('hidden');
     btnLoadCaught.classList.add('hidden');
@@ -566,7 +566,7 @@ function triggerVictory() {
   gameState = 'VICTORY';
   audio.playVictory();
   document.exitPointerLock?.();
-  victoryStats.textContent = `You crossed the karst in ${runTime.toFixed(1)}s and reached the shelter of the Sanctum.`;
+  victoryStats.textContent = `You crossed Outkarst in ${runTime.toFixed(1)}s and reached the shelter of the Sanctum.`;
   showOnlyOverlay(overlayVictory);
 }
 

@@ -1,6 +1,6 @@
 # OUTKARST
 
-A first-person 3D stealth and exploration game built with **Three.js** and **Vite**, set across a **20 km procedural 3D volumetric continent**.
+A first-person 3D stealth and exploration game built with **Three.js** and **Vite**, set on the alien planet **Outkarst** across a **20 km procedural 3D volumetric continent**.
 
 Traverse towering cliffs, labyrinthine underground wormholes, natural sky-bridges, and open canyons beneath a blazing **Neutron Star Pulsar** while evading **Laser Sentinel Towers** and the sweeping gaze of **The Arbiter** — a colossal Astral Prism suspended above the northern Sanctum.
 
