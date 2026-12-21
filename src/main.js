@@ -532,8 +532,6 @@ function startOrResumeGame(isFreshReset = false) {
     player.reset();
     watcher.reset();
     laserTowers.reset();
-    minimap.resetTrail();
-    minimap.toggleFullMap(false);
     runTime = 0;
     lastAutoSavePos.copy(player.position);
     beamFlash.style.opacity = '0';
@@ -719,12 +717,8 @@ function captureDebugScreenshot() {
   showSaveToast(`SCREENSHOT SAVED (X:${Math.round(px)} Y:${Math.round(py)} Z:${Math.round(pz)})`);
 }
 
-// Hotkeys: F (fullscreen), K (quick save), M (toggle minimap), Tab (full map), G (disable tower), P (debug screenshot)
+// Hotkeys: F (fullscreen), K (quick save), M (toggle minimap), G (disable tower), P (debug screenshot)
 window.addEventListener('keydown', (e) => {
-  if (e.code === 'Tab' && gameState === 'PLAYING') {
-    e.preventDefault();
-    if (!e.repeat) minimap.toggleFullMap();
-  }
   if (e.code === 'KeyP' && !e.repeat) {
     captureDebugScreenshot();
   }
@@ -1003,7 +997,6 @@ async function bootGame() {
   await nextFrame();
   minimap = new ShadowMinimap(
     document.getElementById('minimap-canvas'),
-    document.getElementById('fullmap-canvas'),
     world.mapFeatures,
     laserTowers.towers
   );

@@ -13,7 +13,7 @@ const BAKED_RES = 256;
  * - Renders a smooth player-centered view with the live sweeping Focus Beam & Sanctum compass.
  */
 export class ShadowMinimap {
-  constructor(canvas, fullMapCanvas, mapFeatures, towers = []) {
+  constructor(canvas, mapFeatures, towers = []) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.size = canvas.width;
@@ -21,31 +21,13 @@ export class ShadowMinimap {
     this.visible = true;
     this.towers = towers;
 
-    this.fullCanvas = fullMapCanvas;
-    this.fullCtx = fullMapCanvas.getContext('2d');
-    this.fullOpen = false;
-
-    // Breadcrumb trail of player's expedition across the valley
-    this.trail = [];
-    this._lastTrailX = Infinity;
-    this._lastTrailZ = Infinity;
-
     this.bakedCanvas = document.createElement('canvas');
     this.bakedCanvas.width = BAKED_RES;
     this.bakedCanvas.height = BAKED_RES;
     this._bakeShadowTerrain(mapFeatures);
   }
 
-  resetTrail() {
-    this.trail.length = 0;
-    this._lastTrailX = Infinity;
-    this._lastTrailZ = Infinity;
-  }
-
-  toggleFullMap(forceState) {
-    this.fullOpen = typeof forceState === 'boolean' ? forceState : !this.fullOpen;
-    this.fullCanvas.parentElement.classList.toggle('hidden', !this.fullOpen);
-  }
+  resetTrail() {}
 
   _worldToBakedX(wx) {
     return ((wx + MAP_WORLD_X * 0.5) / MAP_WORLD_X) * BAKED_RES;
@@ -204,19 +186,6 @@ export class ShadowMinimap {
   }
 
   render(player, watcher) {
-    // Record expedition trail point every ~18m
-    const dxT = player.position.x - this._lastTrailX;
-    const dzT = player.position.z - this._lastTrailZ;
-    if (dxT * dxT + dzT * dzT > 324) {
-      this.trail.push([player.position.x, player.position.z]);
-      if (this.trail.length > 600) this.trail.shift();
-      this._lastTrailX = player.position.x;
-      this._lastTrailZ = player.position.z;
-    }
-
-    if (this.fullOpen) {
-      this._renderFullMap(player, watcher);
-    }
     if (!this.visible) return;
     const ctx = this.ctx;
     const s = this.size;
@@ -342,179 +311,5 @@ export class ShadowMinimap {
     ctx.beginPath();
     ctx.arc(pipX, pipY, 3.2, 0, Math.PI * 2);
     ctx.fill();
-  }
-
-  _renderFullMap(player, watcher) {
-    const ctx = this.fullCtx;
-    const w = this.fullCanvas.width;
-    const h = this.fullCanvas.height;
-
-    // Full 20km expedition continent bounds (x: -6400..+6400, z: -10400..+10800)
-    const minX = -6400;
-    const maxX = 6400;
-    const minZ = -10400;
-    const maxZ = 10800;
-    const spanX = maxX - minX;
-    const spanZ = maxZ - minZ;
-
-    const toCanvasX = (wx) => ((wx - minX) / spanX) * w;
-    const toCanvasY = (wz) => ((wz - minZ) / spanZ) * h;
-
-    ctx.clearRect(0, 0, w, h);
-
-    const sx = this._worldToBakedX(minX);
-    const sy = this._worldToBakedY(minZ);
-    const sw = (spanX / MAP_WORLD_X) * BAKED_RES;
-    const sh = (spanZ / MAP_WORLD_Z) * BAKED_RES;
-    ctx.drawImage(this.bakedCanvas, sx, sy, sw, sh, 0, 0, w, h);
-
-    // Subtle 2 km coordinate grid lines
-    ctx.strokeStyle = 'rgba(255, 255, 255, 0.05)';
-    ctx.lineWidth = 1;
-    for (let gx = -4000; gx <= 4000; gx += 2000) {
-      const cx = toCanvasX(gx);
-      ctx.beginPath();
-      ctx.moveTo(cx, 0);
-      ctx.lineTo(cx, h);
-      ctx.stroke();
-    }
-    for (let gz = -8000; gz <= 10000; gz += 2000) {
-      const cy = toCanvasY(gz);
-      ctx.beginPath();
-      ctx.moveTo(0, cy);
-      ctx.lineTo(w, cy);
-      ctx.stroke();
-    }
-
-    // Dashed amber boundary showing the Watcher's 7.6 km Hunting Reach!
-    const exReach = toCanvasX(EYE_POS.x);
-    const eyReach = toCanvasY(EYE_POS.z);
-    const reachRx = (WATCHER_REACH / spanX) * w;
-    const reachRy = (WATCHER_REACH / spanZ) * h;
-    ctx.save();
-    ctx.strokeStyle = 'rgba(255, 130, 60, 0.45)';
-    ctx.lineWidth = 1.4;
-    ctx.setLineDash([6, 6]);
-    ctx.beginPath();
-    ctx.ellipse(exReach, eyReach, reachRx, reachRy, 0, 0, Math.PI * 2);
-    ctx.stroke();
-    ctx.restore();
-
-    // Draw Laser Sentinel Towers & their 1 km range circles on the full map!
-    for (let i = 0; i < this.towers.length; i++) {
-      const t = this.towers[i];
-      const tx = toCanvasX(t.x);
-      const ty = toCanvasY(t.z);
-      if (!t.disabled) {
-        ctx.strokeStyle = 'rgba(255, 50, 65, 0.24)';
-        ctx.lineWidth = 1;
-        ctx.beginPath();
-        ctx.ellipse(tx, ty, (TOWER_RANGE / spanX) * w, (TOWER_RANGE / spanZ) * h, 0, 0, Math.PI * 2);
-        ctx.stroke();
-      }
-      ctx.fillStyle = t.disabled ? '#6ad8ff' : '#ff3344';
-      ctx.beginPath();
-      ctx.arc(tx, ty, 3.2, 0, Math.PI * 2);
-      ctx.fill();
-    }
-
-    // Draw player's explored expedition trail
-    if (this.trail.length > 1) {
-      ctx.strokeStyle = 'rgba(142, 228, 255, 0.55)';
-      ctx.lineWidth = 1.8;
-      ctx.setLineDash([4, 4]);
-      ctx.beginPath();
-      ctx.moveTo(toCanvasX(this.trail[0][0]), toCanvasY(this.trail[0][1]));
-      for (let i = 1; i < this.trail.length; i++) {
-        ctx.lineTo(toCanvasX(this.trail[i][0]), toCanvasY(this.trail[i][1]));
-      }
-      ctx.stroke();
-      ctx.setLineDash([]);
-    }
-
-    // Draw live Watcher Focus Beam & Spotlight across the full valley
-    const ex = toCanvasX(EYE_POS.x);
-    const ey = toCanvasY(EYE_POS.z);
-    const fx = toCanvasX(watcher.focusPos.x);
-    const fy = toCanvasY(watcher.focusPos.z);
-
-    const beamDist = Math.hypot(
-      watcher.focusPos.x - EYE_POS.x,
-      watcher.focusPos.y - EYE_POS.y,
-      watcher.focusPos.z - EYE_POS.z
-    );
-    const spotR = Math.max(8, (Math.tan(0.044) * beamDist / spanX) * w);
-    const isAlert = watcher.state === 'TURNING' || watcher.state === 'LOCKED';
-    const beamColor = isAlert ? '255, 65, 30' : '255, 175, 80';
-
-    const dx = fx - ex;
-    const dy = fy - ey;
-    const dLen = Math.hypot(dx, dy) + 0.001;
-    const perpX = (-dy / dLen) * spotR;
-    const perpY = (dx / dLen) * spotR;
-
-    ctx.fillStyle = `rgba(${beamColor}, 0.16)`;
-    ctx.beginPath();
-    ctx.moveTo(ex, ey);
-    ctx.lineTo(fx + perpX, fy + perpY);
-    ctx.lineTo(fx - perpX, fy - perpY);
-    ctx.closePath();
-    ctx.fill();
-
-    const grad = ctx.createRadialGradient(fx, fy, 1, fx, fy, spotR);
-    grad.addColorStop(0, `rgba(${beamColor}, 0.72)`);
-    grad.addColorStop(0.65, `rgba(${beamColor}, 0.3)`);
-    grad.addColorStop(1, `rgba(${beamColor}, 0)`);
-    ctx.fillStyle = grad;
-    ctx.beginPath();
-    ctx.arc(fx, fy, spotR, 0, Math.PI * 2);
-    ctx.fill();
-
-    // Northern Spire / Eye & Sanctum icon
-    const sxPos = toCanvasX(SANCTUM_POS.x);
-    const syPos = toCanvasY(SANCTUM_POS.z);
-    ctx.strokeStyle = '#ff9b42';
-    ctx.lineWidth = 2;
-    ctx.beginPath();
-    ctx.arc(sxPos, syPos, 11, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.fillStyle = '#8ee4ff';
-    ctx.beginPath();
-    ctx.arc(sxPos, syPos, 4, 0, Math.PI * 2);
-    ctx.fill();
-
-    ctx.font = '10px -apple-system, BlinkMacSystemFont, sans-serif';
-    ctx.fillStyle = 'rgba(142, 228, 255, 0.9)';
-    ctx.textAlign = 'center';
-    ctx.fillText('SANCTUM / ARBITER', sxPos, syPos - 16);
-
-    // Player live marker & facing chevron
-    const px = toCanvasX(player.position.x);
-    const py = toCanvasY(player.position.z);
-
-    ctx.strokeStyle = 'rgba(142, 228, 255, 0.45)';
-    ctx.lineWidth = 1.5;
-    ctx.beginPath();
-    ctx.arc(px, py, 11, 0, Math.PI * 2);
-    ctx.stroke();
-
-    ctx.save();
-    ctx.translate(px, py);
-    ctx.rotate(-player.yaw);
-    ctx.fillStyle =
-      watcher.state === 'LOCKED'
-        ? '#ff3b1f'
-        : watcher.isExposed
-        ? '#ffaa44'
-        : '#8ee4ff';
-    ctx.beginPath();
-    ctx.moveTo(0, -8);
-    ctx.lineTo(5.5, 5.5);
-    ctx.lineTo(0, 2.5);
-    ctx.lineTo(-5.5, 5.5);
-    ctx.closePath();
-    ctx.fill();
-    ctx.restore();
   }
 }
