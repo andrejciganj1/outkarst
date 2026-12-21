@@ -17,7 +17,7 @@ const TERRACE_POW = (1.0 - TERRAIN_CFG.TERRACE * 0.55).toFixed(4);
 
 const RING_CONFIGS = [
   { voxelSize: 5.0,   gy: 124, recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0 },
-  { voxelSize: 15.0,  gy: 56,  recenterStep: 240,  castShadow: false, receiveShadow: true,  holeMargin: 10 },
+  { voxelSize: 15.0,  gy: 56,  recenterStep: 240,  castShadow: true,  receiveShadow: true,  holeMargin: 10 },
   { voxelSize: 45.0,  gy: 52,  recenterStep: 720,  castShadow: false, receiveShadow: false, holeMargin: 35 },
   { voxelSize: 140.0, gy: 52,  recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 110 },
 ];

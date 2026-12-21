@@ -156,17 +156,17 @@ export class Watcher {
   _buildLights() {
     this.sunDirLight = new THREE.DirectionalLight(0xffa458, 1.55);
     this.sunDirLight.castShadow = true;
-    this.sunDirLight.shadow.mapSize.width = 1024;
-    this.sunDirLight.shadow.mapSize.height = 1024;
-    const d = 165;
+    this.sunDirLight.shadow.mapSize.width = 2048;
+    this.sunDirLight.shadow.mapSize.height = 2048;
+    const d = 340;
     this.sunDirLight.shadow.camera.left = -d;
     this.sunDirLight.shadow.camera.right = d;
     this.sunDirLight.shadow.camera.top = d;
     this.sunDirLight.shadow.camera.bottom = -d;
     this.sunDirLight.shadow.camera.near = 100;
     this.sunDirLight.shadow.camera.far = 2800;
-    this.sunDirLight.shadow.bias = -0.0005;
-    this.sunDirLight.shadow.normalBias = 0.22;
+    this.sunDirLight.shadow.bias = -0.0003;
+    this.sunDirLight.shadow.normalBias = 0.10;
 
     this.sunTarget = new THREE.Object3D();
     this.scene.add(this.sunTarget);
