@@ -134,6 +134,19 @@ body {
   margin: -2px 0 0 -2px;
   border-radius: 50%;
   background: rgba(255, 255, 255, 0.35);
+  transition: transform 0.12s ease, background 0.12s ease, box-shadow 0.12s ease;
+}
+
+#crosshair.in-range {
+  background: #8ee4ff;
+  transform: scale(1.6);
+  box-shadow: 0 0 0 3px rgba(124, 232, 255, 0.25), 0 0 10px rgba(124, 232, 255, 0.75);
+}
+
+#crosshair.grappling {
+  background: #ffffff;
+  transform: scale(2.0);
+  box-shadow: 0 0 0 4px rgba(142, 228, 255, 0.45), 0 0 16px rgba(124, 232, 255, 0.95);
 }
 
 #bottom-hud {

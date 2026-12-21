@@ -281,10 +281,9 @@ export function buildVolumetricWorld(scene, renderer) {
     pooledCrystalLights.push(pl);
   }
 
-  // 5. Instanced Speed Surge Buffs (> 10 km from the Arbiter) & Instanced High-Jump Launch Pads
+  // 5. Instanced Speed Surge Buffs (> 10 km from the Arbiter)
   const speedBuffs = [];
-  const jumpPads = [];
-  const mapFeatures = { buffs: [], jumpPads: [] };
+  const mapFeatures = { buffs: [] };
 
   const speedBuffMat = new THREE.MeshStandardMaterial({
     color: 0xffe46b,
@@ -312,37 +311,6 @@ export function buildVolumetricWorld(scene, renderer) {
   }
   buffInstMesh.instanceMatrix.needsUpdate = true;
   scene.add(buffInstMesh);
-
-  const padBaseMat = new THREE.MeshStandardMaterial({ color: 0x221d30, roughness: 0.65, metalness: 0.45, flatShading: true });
-  const padGlowMat = new THREE.MeshStandardMaterial({ color: 0xc27dff, emissive: 0x9b4dff, emissiveIntensity: 2.3, roughness: 0.2, flatShading: true });
-  const sharedPadBaseGeo = new THREE.CylinderGeometry(3.4, 4.0, 0.9, 8);
-  const sharedPadRingGeo = new THREE.TorusGeometry(2.3, 0.26, 6, 16);
-  sharedPadRingGeo.rotateX(Math.PI / 2);
-  const PAD_COUNT = 44;
-  const padBaseInstMesh = new THREE.InstancedMesh(sharedPadBaseGeo, padBaseMat, PAD_COUNT);
-  const padRingInstMesh = new THREE.InstancedMesh(sharedPadRingGeo, padGlowMat, PAD_COUNT);
-  padBaseInstMesh.frustumCulled = false;
-  padRingInstMesh.frustumCulled = false;
-
-  for (let i = 0; i < PAD_COUNT; i++) {
-    const jz = i === 0 ? 10445 : -8400 + (i / (PAD_COUNT - 1)) * 18600;
-    const jx = i === 0 ? -18 : (rng() - 0.5) * 4400;
-    const jy = findTopSurfaceY(jx, jz) + 0.3;
-    _instDummy.position.set(jx, jy, jz);
-    _instDummy.rotation.set(0, 0, 0);
-    _instDummy.scale.set(1, 1, 1);
-    _instDummy.updateMatrix();
-    padBaseInstMesh.setMatrixAt(i, _instDummy.matrix);
-    _instDummy.position.set(jx, jy + 0.65, jz);
-    _instDummy.updateMatrix();
-    padRingInstMesh.setMatrixAt(i, _instDummy.matrix);
-    jumpPads.push({ index: i, x: jx, y: jy, z: jz, cooldown: 0, phase: rng() * Math.PI * 2 });
-    mapFeatures.jumpPads.push({ x: jx, z: jz });
-  }
-  padBaseInstMesh.instanceMatrix.needsUpdate = true;
-  padRingInstMesh.instanceMatrix.needsUpdate = true;
-  scene.add(padBaseInstMesh);
-  scene.add(padRingInstMesh);
 
   // 6. THE SANCTUM & INVERTED OBSIDIAN PYLON AT (0, baseY, -9500)
   const sanctumGroup = new THREE.Group();
@@ -406,7 +374,6 @@ export function buildVolumetricWorld(scene, renderer) {
 
   return {
     speedBuffs,
-    jumpPads,
     mapFeatures,
     altar,
     sanctumLight,
@@ -535,24 +502,6 @@ export function buildVolumetricWorld(scene, renderer) {
           }
         }
         if (buffsDirty) buffInstMesh.instanceMatrix.needsUpdate = true;
-
-        const padMaxD2 = 1500 * 1500;
-        let padsDirty = false;
-        for (let i = 0; i < jumpPads.length; i++) {
-          const jp = jumpPads[i];
-          if (jp.cooldown > 0) jp.cooldown = Math.max(0, jp.cooldown - dt);
-          const dx = px - jp.x;
-          const dz = pz - jp.z;
-          if (dx * dx + dz * dz < padMaxD2) {
-            _instDummy.position.set(jp.x, jp.y + 0.65 + Math.sin(elapsed * 4.2 + jp.phase) * 0.35, jp.z);
-            _instDummy.rotation.set(0, elapsed * 1.4, 0);
-            _instDummy.scale.set(1, 1, 1);
-            _instDummy.updateMatrix();
-            padRingInstMesh.setMatrixAt(jp.index, _instDummy.matrix);
-            padsDirty = true;
-          }
-        }
-        if (padsDirty) padRingInstMesh.instanceMatrix.needsUpdate = true;
       }
     },
   };

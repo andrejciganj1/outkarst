@@ -415,6 +415,7 @@ const victoryStats = document.getElementById('victory-stats');
 const saveToast = document.getElementById('save-toast');
 const interactPrompt = document.getElementById('interact-prompt');
 const boostBadge = document.getElementById('boost-badge');
+const crosshairEl = document.getElementById('crosshair');
 
 const btnContinueTitle = document.getElementById('btn-continue-title');
 const btnStart = document.getElementById('btn-start');
@@ -685,8 +686,8 @@ document.addEventListener('fullscreenchange', () => {
 });
 
 function tryDisableTower() {
-  if (gameState !== 'PLAYING') return;
-  laserTowers.disableNearbyTower({
+  if (gameState !== 'PLAYING') return false;
+  return laserTowers.disableNearbyTower({
     onTowerDisabled: () => {
       audio.playTowerDisabled();
       showSaveToast('LASER TOWER DISABLED');
@@ -694,10 +695,22 @@ function tryDisableTower() {
   });
 }
 
-// Left-click while pointer-locked disables a nearby Laser Tower core
+// Left-click while pointer-locked disables a nearby Laser Tower core, or fires the Grappling Hook!
 window.addEventListener('mousedown', (e) => {
-  if (e.button === 0 && document.pointerLockElement !== null) {
-    tryDisableTower();
+  if (e.button === 0 && document.pointerLockElement !== null && gameState === 'PLAYING') {
+    if (!tryDisableTower()) {
+      if (player.fireGrapple()) {
+        audio.playGrappleFire();
+      }
+    }
+  }
+});
+
+window.addEventListener('mouseup', (e) => {
+  if (e.button === 0 && player && player.isGrappling) {
+    if (player.releaseGrapple(true)) {
+      audio.playGrappleRelease();
+    }
   }
 });
 
@@ -844,9 +857,13 @@ function updateHUD() {
     exposureLabel.textContent = (player.isCrouching ? 'SHELTERED (CROUCHED)' : 'SHELTERED') + lightTag;
   }
 
-  // Stamina bar
+  // Stamina bar & Grapple crosshair indicator
   staminaFill.style.width = `${Math.round(player.stamina * 100)}%`;
   staminaFill.style.opacity = player.staminaExhausted ? '0.35' : '0.85';
+  if (crosshairEl) {
+    crosshairEl.classList.toggle('in-range', player.grappleInRange && !player.isGrappling);
+    crosshairEl.classList.toggle('grappling', player.isGrappling);
+  }
 
   // Tower disable interaction prompt & Speed Surge countdown
   interactPrompt.classList.toggle('hidden', !laserTowers.nearbyDisableTower);
@@ -902,6 +919,7 @@ function animate() {
     runTime += dt;
     player.update(dt, {
       onFootstep: (vol) => audio.playFootstep(vol),
+      onGrappleRelease: () => audio.playGrappleRelease(),
     });
     watcher.update(dt, elapsed, player, {
       onAlert: () => audio.playWatcherAlert(),
@@ -925,20 +943,6 @@ function animate() {
         player.activateSpeedBoost(14);
         audio.playSpeedBoost();
         showSaveToast('SPEED SURGE ACTIVATED (14s)');
-      }
-    }
-
-    // Check High-Jump Launch Pads
-    for (let i = 0; i < world.jumpPads.length; i++) {
-      const jp = world.jumpPads[i];
-      if (jp.cooldown > 0) continue;
-      if (
-        Math.hypot(player.position.x - jp.x, player.position.z - jp.z) < 3.8 &&
-        Math.abs(player.position.y - jp.y) < 3.2
-      ) {
-        jp.cooldown = 0.7;
-        player.launchHighJump(42);
-        audio.playJumpPad();
       }
     }
     audio.update(dt, watcher, true);
@@ -1027,7 +1031,7 @@ async function bootGame() {
   setLoadingProgress(82, 'ARMING SENTINEL LASER TOWERS...');
   await nextFrame();
   laserTowers = new LaserTowerManager(scene, world);
-  player = new Player(camera, world, DEBUG_SPAWN);
+  player = new Player(camera, world, scene, DEBUG_SPAWN);
 
   setLoadingProgress(92, 'BAKING 20 KM SHADOW TOPOGRAPHY...');
   await nextFrame();

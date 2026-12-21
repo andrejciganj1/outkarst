@@ -152,20 +152,7 @@ export class ShadowMinimap {
       }
     }
 
-    // 3. High-Jump Launch Pad markers (luminous violet dots)
-    if (features.jumpPads) {
-      ctx.fillStyle = '#c27dff';
-      for (let i = 0; i < features.jumpPads.length; i++) {
-        const jp = features.jumpPads[i];
-        const jx = this._worldToBakedX(jp.x);
-        const jy = this._worldToBakedY(jp.z);
-        ctx.beginPath();
-        ctx.arc(jx, jy, 1.7, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
-    // 4. Northern Sanctum / Arbiter marker
+    // 3. Northern Sanctum / Arbiter marker
     const sancX = this._worldToBakedX(SANCTUM_POS.x);
     const sancY = this._worldToBakedY(SANCTUM_POS.z);
     ctx.strokeStyle = '#8ee4ff';

@@ -291,23 +291,57 @@ export class DreadAudio {
     });
   }
 
-  playJumpPad() {
+  playGrappleFire() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    // Pneumatic cable zip
+    const osc = this.ctx.createOscillator();
+    osc.type = 'sawtooth';
+    osc.frequency.setValueAtTime(620, now);
+    osc.frequency.exponentialRampToValueAtTime(160, now + 0.14);
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'bandpass';
+    filter.frequency.setValueAtTime(1200, now);
+    filter.Q.value = 2.0;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(0.18, now + 0.015);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.16);
+    osc.connect(filter);
+    filter.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + 0.18);
+
+    // Metallic piton latch clank
+    const clank = this.ctx.createOscillator();
+    clank.type = 'triangle';
+    clank.frequency.setValueAtTime(1480, now + 0.045);
+    clank.frequency.exponentialRampToValueAtTime(420, now + 0.14);
+    const cg = this.ctx.createGain();
+    cg.gain.setValueAtTime(0.001, now + 0.045);
+    cg.gain.linearRampToValueAtTime(0.20, now + 0.055);
+    cg.gain.exponentialRampToValueAtTime(0.001, now + 0.15);
+    clank.connect(cg);
+    cg.connect(this.master);
+    clank.start(now + 0.045);
+    clank.stop(now + 0.16);
+  }
+
+  playGrappleRelease() {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
     const osc = this.ctx.createOscillator();
-    osc.type = 'triangle';
-    osc.frequency.setValueAtTime(140, now);
-    osc.frequency.exponentialRampToValueAtTime(720, now + 0.38);
-
+    osc.type = 'sine';
+    osc.frequency.setValueAtTime(380, now);
+    osc.frequency.exponentialRampToValueAtTime(210, now + 0.08);
     const g = this.ctx.createGain();
-    g.gain.setValueAtTime(0.001, now);
-    g.gain.linearRampToValueAtTime(0.24, now + 0.04);
-    g.gain.exponentialRampToValueAtTime(0.001, now + 0.42);
-
+    g.gain.setValueAtTime(0.12, now);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 0.09);
     osc.connect(g);
     g.connect(this.master);
     osc.start(now);
-    osc.stop(now + 0.45);
+    osc.stop(now + 0.10);
   }
 
   update(dt, watcher, isPlaying) {

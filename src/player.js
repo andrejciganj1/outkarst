@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import {
   findTopSurfaceY,
   getMacroElevation,
+  raymarchWorldDensity,
   SPAWN_POS,
   WORLD_HALF_X,
   WORLD_HALF_Z,
@@ -14,14 +15,19 @@ const PLAYER_RADIUS = 0.85;
 const WALK_SPEED = 8.0;
 const SPRINT_SPEED = 15.2;
 const CROUCH_SPEED = 4.0;
-const GRAVITY = 15.5; // Low-gravity alien world for effortless multi-level exploration!
-const JUMP_VELOCITY = 13.5; // ~6m normal jump
-const HIGH_JUMP_VELOCITY = 21.5; // Shift+Space ~15m ledge jump!
+const GRAVITY = 22.0; // Grounded gravity — use the Grappling Hook (LMB) to scale cliffs & chasms!
+const JUMP_VELOCITY = 8.8; // ~1.75m grounded hop
+
+const GRAPPLE_MAX_RANGE = 85.0;
+const GRAPPLE_MIN_RANGE = 3.2;
+const GRAPPLE_PULL_SPEED = 32.0;
+const GRAPPLE_COOLDOWN = 0.42;
 
 export class Player {
-  constructor(camera, world, customSpawn = null) {
+  constructor(camera, world, scene, customSpawn = null) {
     this.camera = camera;
     this.world = world;
+    this.scene = scene;
     this.customSpawn = customSpawn;
     this.raycaster = new THREE.Raycaster();
 
@@ -36,6 +42,32 @@ export class Player {
     this._euler = new THREE.Euler(0, 0, 0, 'YXZ');
     this._downDir = new THREE.Vector3(0, -1, 0);
     this._upDir = new THREE.Vector3(0, 1, 0);
+    this._lookDir = new THREE.Vector3();
+    this._grappleHandPos = new THREE.Vector3();
+    this._grappleTargetTmp = new THREE.Vector3();
+    this._grappleVec = new THREE.Vector3();
+    this._grappleUp = new THREE.Vector3(0, 1, 0);
+
+    // Grappling Hook state & 3D tether visuals
+    this.isGrappling = false;
+    this.grappleInRange = false;
+    this.grappleCooldown = 0;
+    this.grappleAnchor = new THREE.Vector3();
+    this._grappleScanTick = 0;
+
+    const ropeGeo = new THREE.CylinderGeometry(0.036, 0.036, 1, 6, 1, true);
+    const ropeMat = new THREE.MeshBasicMaterial({ color: 0x7ce8ff });
+    this.grappleRopeMesh = new THREE.Mesh(ropeGeo, ropeMat);
+    this.grappleRopeMesh.visible = false;
+    this.grappleRopeMesh.frustumCulled = false;
+    scene.add(this.grappleRopeMesh);
+
+    const pitonGeo = new THREE.OctahedronGeometry(0.28, 0);
+    const pitonMat = new THREE.MeshBasicMaterial({ color: 0xc2f6ff });
+    this.grapplePitonMesh = new THREE.Mesh(pitonGeo, pitonMat);
+    this.grapplePitonMesh.visible = false;
+    this.grapplePitonMesh.frustumCulled = false;
+    scene.add(this.grapplePitonMesh);
 
     this.position = new THREE.Vector3();
     this.velocity = new THREE.Vector3();
@@ -153,19 +185,92 @@ export class Player {
     this.flashlight.intensity = 0;
     this.bobPhase = 0;
     this.stepAccum = 0;
+    this.releaseGrapple(false);
+    this.grappleCooldown = 0;
     this.world.ensureChunksAround(this.position.x, this.position.z);
     this._syncCamera(0);
+  }
+
+  _findGrappleTarget(outPoint) {
+    this.camera.getWorldDirection(this._lookDir);
+    const origin = this.camera.position;
+
+    let bestDist = Infinity;
+    let found = false;
+
+    // 1. Exact raycast against nearby LOD0 collision chunks + Laser Towers + Sanctum pylons
+    const meshes = this.world.getCollisionMeshesNear(this.position.x, this.position.z);
+    if (meshes.length > 0) {
+      this.raycaster.set(origin, this._lookDir);
+      this.raycaster.near = GRAPPLE_MIN_RANGE;
+      this.raycaster.far = GRAPPLE_MAX_RANGE;
+      const hits = this.raycaster.intersectObjects(meshes, false);
+      if (hits.length > 0 && hits[0].distance < bestDist) {
+        bestDist = hits[0].distance;
+        outPoint.copy(hits[0].point);
+        found = true;
+      }
+    }
+
+    // 2. Fallback volumetric SDF raymarch (catches cliffs/arches beyond the 3x3 collision cache!)
+    const maxMarch = found ? Math.min(GRAPPLE_MAX_RANGE, bestDist) : GRAPPLE_MAX_RANGE;
+    const sdfHit = raymarchWorldDensity(origin, this._lookDir, GRAPPLE_MIN_RANGE, maxMarch, this._grappleTargetTmp);
+    if (sdfHit >= GRAPPLE_MIN_RANGE && sdfHit < bestDist) {
+      bestDist = sdfHit;
+      outPoint.copy(this._grappleTargetTmp);
+      found = true;
+    }
+
+    return found;
+  }
+
+  fireGrapple() {
+    if (this.grappleCooldown > 0 || this.isGrappling || this.staminaExhausted) return false;
+    if (!this._findGrappleTarget(this.grappleAnchor)) return false;
+    this.isGrappling = true;
+    this.isGrounded = false;
+    this.grapplePitonMesh.position.copy(this.grappleAnchor);
+    this.grapplePitonMesh.visible = true;
+    this.grappleRopeMesh.visible = true;
+    this._updateGrappleVisual();
+    return true;
+  }
+
+  releaseGrapple(withVault = false) {
+    if (!this.isGrappling) return false;
+    this.isGrappling = false;
+    this.grappleCooldown = GRAPPLE_COOLDOWN;
+    this.grappleRopeMesh.visible = false;
+    this.grapplePitonMesh.visible = false;
+    if (withVault) {
+      // Crisp upward ledge-vault boost when releasing near a cliff edge!
+      this.velocity.y = Math.max(this.velocity.y, 9.2);
+    }
+    return true;
+  }
+
+  _updateGrappleVisual() {
+    if (!this.isGrappling) return;
+    // Anchor rope start at lower-right of camera view (hip/wrist launcher)
+    const rightX = Math.cos(this.yaw);
+    const rightZ = -Math.sin(this.yaw);
+    this._grappleHandPos.set(
+      this.camera.position.x + rightX * 0.42,
+      this.camera.position.y - 0.34,
+      this.camera.position.z + rightZ * 0.42
+    );
+    this._grappleVec.copy(this.grappleAnchor).sub(this._grappleHandPos);
+    const len = this._grappleVec.length();
+    if (len < 0.05) return;
+    this.grappleRopeMesh.position.copy(this._grappleHandPos).addScaledVector(this._grappleVec, 0.5);
+    this.grappleRopeMesh.scale.set(1, len, 1);
+    this.grappleRopeMesh.quaternion.setFromUnitVectors(this._grappleUp, this._grappleVec.divideScalar(len));
   }
 
   activateSpeedBoost(duration = 14) {
     this.speedBoostTimer = Math.max(this.speedBoostTimer, duration);
     this.stamina = 1.0;
     this.staminaExhausted = false;
-  }
-
-  launchHighJump(launchVelocity = 40) {
-    this.velocity.y = launchVelocity;
-    this.isGrounded = false;
   }
 
   toggleFlashlight() {
@@ -310,13 +415,58 @@ export class Player {
       this.velocity.z *= Math.max(0, 1 - friction * dt);
     }
 
-    // Low-gravity jump (Space = ~6m, Shift+Space = ~15m ledge jump!)
-    if (this.keys.jump && this.isGrounded) {
-      this.velocity.y = this.keys.sprint ? HIGH_JUMP_VELOCITY : JUMP_VELOCITY;
-      this.isGrounded = false;
+    if (this.grappleCooldown > 0) {
+      this.grappleCooldown = Math.max(0, this.grappleCooldown - dt);
     }
 
-    this.velocity.y -= GRAVITY * dt;
+    // Check crosshair grapple target availability every 2nd frame for HUD reticle highlight
+    this._grappleScanTick++;
+    if (!this.isGrappling && (this._grappleScanTick & 1) === 0) {
+      this.grappleInRange = this.grappleCooldown <= 0 && !this.staminaExhausted && this._findGrappleTarget(this._grappleTargetTmp);
+    }
+
+    if (this.isGrappling) {
+      // Pressing Space while grappling detaches with an upward vault boost!
+      if (this.keys.jump) {
+        this.releaseGrapple(true);
+        if (callbacks?.onGrappleRelease) callbacks.onGrappleRelease();
+      } else {
+        this._grappleVec.copy(this.grappleAnchor).sub(this.position);
+        const distToAnchor = this._grappleVec.length();
+        if (distToAnchor < 3.6) {
+          this.releaseGrapple(true);
+          if (callbacks?.onGrappleRelease) callbacks.onGrappleRelease();
+        } else {
+          this._grappleVec.divideScalar(distToAnchor);
+          const pullSpeed = GRAPPLE_PULL_SPEED * (this.speedBoostTimer > 0 ? 1.25 : 1.0);
+          // Slight upward arc so you glide cleanly over cliff lips instead of scraping walls
+          const targetVx = this._grappleVec.x * pullSpeed;
+          const targetVy = this._grappleVec.y * pullSpeed + 3.2;
+          const targetVz = this._grappleVec.z * pullSpeed;
+          const blend = Math.min(1, dt * 10.0);
+          this.velocity.x += (targetVx - this.velocity.x) * blend;
+          this.velocity.y += (targetVy - this.velocity.y) * blend;
+          this.velocity.z += (targetVz - this.velocity.z) * blend;
+
+          if (this.speedBoostTimer <= 0) {
+            this.stamina = Math.max(0, this.stamina - dt * 0.14);
+            if (this.stamina <= 0.01) {
+              this.staminaExhausted = true;
+              this.releaseGrapple(false);
+              if (callbacks?.onGrappleRelease) callbacks.onGrappleRelease();
+            }
+          }
+        }
+      }
+    } else {
+      // Grounded hop (Space = ~1.75m; use LMB Grappling Hook for high cliffs & chasms!)
+      if (this.keys.jump && this.isGrounded) {
+        this.velocity.y = JUMP_VELOCITY;
+        this.isGrounded = false;
+      }
+
+      this.velocity.y -= GRAVITY * dt;
+    }
 
     // True 3D volumetric mesh + SDF collision (substepped so fast falls/sprints never tunnel through FrontSide faces!)
     const collisionMeshes = this.world.getCollisionMeshesNear(this.position.x, this.position.z);
@@ -439,5 +589,6 @@ export class Player {
 
     this._updateLean(dt, collisionMeshes);
     this._syncCamera(bobOffset);
+    this._updateGrappleVisual();
   }
 }
