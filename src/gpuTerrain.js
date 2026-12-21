@@ -630,6 +630,8 @@ fn emitQuads(@builtin(global_invocation_id) gid: vec3<u32>) {
       !solid0
     );
   }
+}
+
 // Pass 5: Clamp indirect.vertexCount to maxVerts so drawIndirect NEVER reads out-of-bounds!
 @compute @workgroup_size(1, 1, 1)
 fn clampIndirect() {
@@ -659,6 +661,13 @@ export class GPUClipmapTerrain {
     this.groundedBuf = this.device.createBuffer({ size: totalVoxels * 4, usage: GPUBufferUsage.STORAGE });
 
     const shaderModule = this.device.createShaderModule({ code: COMPUTE_WGSL });
+    shaderModule.getCompilationInfo().then((info) => {
+      for (const msg of info.messages) {
+        if (msg.type === 'error') {
+          console.error(`[GPUClipmapTerrain WGSL ${msg.lineNum}:${msg.linePos}] ${msg.message}`);
+        }
+      }
+    });
     const bindLayout = this.device.createBindGroupLayout({
       entries: [
         { binding: 0, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
