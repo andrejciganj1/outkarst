@@ -117,7 +117,7 @@ export function buildVolumetricWorld(scene) {
       const z = pos.getZ(i);
       const macroY = getMacroElevation(x, z);
       const approxY = estimateApproxSurfaceY(x, z);
-      baseYs[i] = macroY - 24;
+      baseYs[i] = macroY - 175;
       pos.setY(i, approxY);
 
       const yNorm = Math.max(0, Math.min(1, approxY / 1020));

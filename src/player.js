@@ -393,8 +393,8 @@ export class Player {
 
     this.isGrounded = groundedThisFrame;
 
-    // Safety bedrock floor fallback if chunk is still streaming in
-    const bedrockY = getMacroElevation(this.position.x, this.position.z) + 4;
+    // Safety bedrock floor fallback if chunk is still streaming in (below deepest -155m karst chasms)
+    const bedrockY = getMacroElevation(this.position.x, this.position.z) - 165;
     if (this.position.y < bedrockY) {
       this.position.y = bedrockY;
       this.velocity.y = 0;

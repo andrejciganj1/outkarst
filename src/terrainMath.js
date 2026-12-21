@@ -33,15 +33,19 @@ export const LOD3_CELLS_Y = 4;
 export const LOD3_VOXEL_SIZE = 80.0;
 export const LOD3_CHUNK_SIZE = LOD3_CELLS_XZ * LOD3_VOXEL_SIZE; // 880m
 
-// Tuned 3D volumetric parameters
+// Tuned 4-layer 3D volumetric parameters (from WebGPU Compute Terrain Lab)
 const SEED = 42;
 const CFG_WORMHOLES = 0.36;
-const CFG_STRATA = 0.16;
+const CFG_STRATA = 0.22;
 const CFG_GYROID = 0.92;
 const CFG_CAVE_SCALE = 1.60;
 const CFG_TERRACE = 0.45;
 const CFG_OPEN_BASINS = 0.65;
 const CFG_HIGH_BRIDGES = 0.80;
+const CFG_MID_RELIEF = 1.50;   // Layer 2A: Mid-scale massif peaks (top)
+const CFG_KARST_DEPTH = 1.40;  // Layer 2B: Variable karst carving depth (floor)
+const CFG_RUGGED_VAR = 1.50;   // Layer 2C: Large-scale smooth <-> rugged zones
+const CFG_VERT_MULT = 1.20;    // Verticality multiplier
 
 function hash2(ix, iz) {
   const n = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
@@ -155,15 +159,52 @@ export function getVerticalityFactor(x, z) {
   return 0.24 + t * 1.08;
 }
 
+// Layer 2A: Mid-Scale Massif / Peak Envelope (~350m-1.4km scale)
+function getMidScaleCeiling(x, z, proximityCalm) {
+  const ridge1 = 1.0 - Math.abs(fbm2(x * 0.00085 + 7.1, z * 0.00085 - 4.3, 3));
+  const massif = Math.pow(Math.max(0, Math.min(1, ridge1)), 1.85);
+  const crag = Math.pow(Math.max(0, Math.min(1, fbm2(x * 0.0021 - 2.4, z * 0.0021 + 8.9, 2) * 0.5 + 0.5)), 1.45);
+  const pocket = smoothstep(-0.45, 0.55, fbm2(x * 0.00055 - 11.2, z * 0.00055 + 3.7, 2));
+
+  const diverseCeiling = 55.0 + (massif * 235.0 + crag * 125.0) * (0.35 + 0.65 * pocket);
+  const blended = 210.0 + (diverseCeiling - 210.0) * CFG_MID_RELIEF;
+  const tapered = 95.0 + (blended - 95.0) * (0.25 + 0.75 * proximityCalm);
+  return Math.max(48.0, Math.min(435.0, tapered));
+}
+
+// Layer 2B: Karst Depth Surface (~350m-1.3km scale — shallow shelves vs plunging -155m karst chasms!)
+function getKarstFloor(x, z, localCeiling, proximityCalm) {
+  const broad = smoothstep(-0.38, 0.48, fbm2(x * 0.00072 + 15.3, z * 0.00072 - 8.2, 3));
+  const chasm = Math.pow(Math.max(0, Math.min(1, fbm2(x * 0.0020 - 9.1, z * 0.0020 + 6.4, 2) * 0.5 + 0.5)), 1.65);
+  const deepMask = Math.max(0, Math.min(1, broad * 0.65 + chasm * 0.55));
+
+  const shallowFloor = Math.max(12.0, localCeiling - 42.0);
+  const deepFloor = -155.0 * proximityCalm;
+  const variedFloor = shallowFloor + (deepFloor - shallowFloor) * deepMask;
+  return 8.0 + (variedFloor - 8.0) * CFG_KARST_DEPTH;
+}
+
+// Layer 2C: Large-Scale Smooth <-> Rugged Biome Modulation (~1.2km-3.5km scale)
+function getRuggedness(x, z) {
+  const macroReg = fbm2(x * 0.00042 - 6.7, z * 0.00042 + 12.4, 2);
+  const subReg = fbm2(x * 0.00095 + 3.8, z * 0.00095 - 7.1, 2);
+  const raw = smoothstep(-0.55, 0.55, macroReg * 0.72 + subReg * 0.28);
+  const varied = 0.14 + (1.30 - 0.14) * raw;
+  return Math.max(0.08, 1.0 + (varied - 1.0) * CFG_RUGGED_VAR);
+}
+
 export function sampleColumnContext(x, z) {
   const macroY = getMacroElevation(x, z);
   const rSanctum = Math.hypot(x - SANCTUM_X, z - SANCTUM_Z);
   if (rSanctum < 190) {
-    return { macroY, inSanctum: true };
+    return { macroY, inSanctum: true, localCeiling: 30, karstFloor: 0 };
   }
 
-  const vert = getVerticalityFactor(x, z);
+  const vert = getVerticalityFactor(x, z) * CFG_VERT_MULT;
   const proximityCalm = smoothstep(220, 6200, rSanctum);
+  const localCeiling = getMidScaleCeiling(x, z, proximityCalm);
+  const karstFloor = getKarstFloor(x, z, localCeiling, proximityCalm);
+  const rugged = getRuggedness(x, z);
   const strataPhase = fbm3(x * 0.005, 0, z * 0.005, SEED + 51, 2) * 1.2;
 
   const shaftN1 = noise3D(x * 0.009, 0.5, z * 0.009, SEED + 307);
@@ -175,7 +216,9 @@ export function sampleColumnContext(x, z) {
   const threshold = 0.55 - CFG_OPEN_BASINS * 0.72;
   const rawOpen = Math.max(0, Math.min(1, (basinNoise - threshold) / 0.42));
   const openMask = rawOpen * rawOpen * (3 - 2 * rawOpen);
-  const valleyFloor = openMask > 0.001 ? 22 + fbm3(x * 0.006, 0.0, z * 0.006, SEED + 701, 2) * 14 : 22;
+  const valleyFloor = openMask > 0.001
+    ? karstFloor + 18 + fbm3(x * 0.006, 0.0, z * 0.006, SEED + 701, 2) * 14
+    : karstFloor + 18;
 
   let hasBridge = false;
   let bWeb1 = 0, bWeb2 = 0, deckY1 = 112, deckY2 = 158, basinSuppress = 0;
@@ -184,8 +227,9 @@ export function sampleColumnContext(x, z) {
     bWeb2 = 1.0 - Math.abs(fbm3(x * 0.0046 + 19.3, 0.4, z * 0.0046 - 11.7, SEED + 919, 2));
     if (bWeb1 > 0.82 || bWeb2 > 0.84) {
       hasBridge = true;
-      deckY1 = 112 + noise3D(x * 0.004, 0, z * 0.004, SEED + 823) * 16;
-      deckY2 = 158 + noise3D(x * 0.004, 1, z * 0.004, SEED + 941) * 16;
+      const slab = Math.max(40, localCeiling - karstFloor);
+      deckY1 = karstFloor + slab * 0.52 + noise3D(x * 0.004, 0, z * 0.004, SEED + 823) * 16;
+      deckY2 = karstFloor + slab * 0.76 + noise3D(x * 0.004, 1, z * 0.004, SEED + 941) * 16;
       basinSuppress = 1.0 - smoothstep(0.15, 0.55, openMask);
     }
   }
@@ -195,6 +239,9 @@ export function sampleColumnContext(x, z) {
     inSanctum: false,
     vert,
     proximityCalm,
+    localCeiling,
+    karstFloor,
+    rugged,
     strataPhase,
     shaftCarve,
     openMask,
@@ -210,38 +257,43 @@ export function sampleColumnContext(x, z) {
 
 export function sampleWorldDensityWithColumn(x, y, z, col, includeFineDetails = true) {
   const localY = y - col.macroY;
-  if (localY <= -2) return 2.5;
-  if (localY >= 210) return -1.8;
   if (col.inSanctum) return (10 - localY) * 0.15;
+  if (localY <= col.karstFloor - 18) return 2.5;
+  if (localY >= col.localCeiling + 22) return -1.8;
 
-  const { vert, proximityCalm, strataPhase, shaftCarve, openMask, valleyFloor } = col;
-  const yNorm = localY / 210;
-  const baseSlope = (0.62 - yNorm * (1.02 / Math.max(0.24, vert))) * 1.48;
+  const { vert, proximityCalm, localCeiling, karstFloor, rugged, strataPhase, shaftCarve, openMask, valleyFloor } = col;
+  const slabThickness = Math.max(35, localCeiling - karstFloor);
+  const depthFrac = Math.max(0, Math.min(1.2, (localY - karstFloor) / slabThickness));
+  const baseSlope = (0.68 - depthFrac * (1.02 / Math.max(0.24, vert))) * 1.48;
 
   const scale = 0.011 / CFG_CAVE_SCALE;
 
-  const warpX = fbm3(x * 0.0055, localY * 0.0055, z * 0.0055, SEED + 3.1, 2) * 32 * proximityCalm;
-  const warpZ = fbm3(x * 0.0055 + 17, localY * 0.0055, z * 0.0055 - 11, SEED + 9.4, 2) * 32 * proximityCalm;
+  const warpAmp = (5.0 + 30.0 * rugged) * proximityCalm;
+  const warpX = fbm3(x * 0.0055, localY * 0.0055, z * 0.0055, SEED + 3.1, 2) * warpAmp;
+  const warpZ = fbm3(x * 0.0055 + 17, localY * 0.0055, z * 0.0055 - 11, SEED + 9.4, 2) * warpAmp;
   const wx = x + warpX;
   const wz = z + warpZ;
 
-  const macroRock = fbm3(wx * 0.0065, localY * 0.0022, wz * 0.0065, SEED, 2) * (0.45 + 0.72 * proximityCalm);
+  const macroRock = fbm3(wx * 0.0065, localY * 0.0022, wz * 0.0065, SEED, 2) * (0.28 + 0.76 * rugged * proximityCalm);
+  const fineCrag = rugged > 0.35
+    ? noise3D(wx * 0.018, localY * 0.018, wz * 0.018, SEED + 157) * 0.28 * (rugged - 0.35) * proximityCalm
+    : 0;
 
   const levelFreq = (Math.PI * 2) / 36;
   const rawStrata = Math.cos(localY * levelFreq + strataPhase);
   const sharpStrata = Math.sign(rawStrata) * Math.pow(Math.abs(rawStrata), 1.0 - CFG_TERRACE * 0.55);
-  const strataTerm = sharpStrata * 0.52 * CFG_STRATA * proximityCalm;
+  const strataTerm = sharpStrata * 0.52 * CFG_STRATA * rugged * proximityCalm;
 
-  let d = baseSlope + macroRock + strataTerm;
+  let d = baseSlope + macroRock + fineCrag + strataTerm;
 
-  const upperCaveTaper = 1.0 - smoothstep(85, 145, localY) * 0.70;
+  const upperCaveTaper = 1.0 - smoothstep(0.50, 0.88, depthFrac) * 0.72;
   const gScale = 0.028 / CFG_CAVE_SCALE;
   const g1 = gyroid(wx * gScale, localY * gScale * 1.15, wz * gScale);
-  const lowTunnelBoost = 1.0 + Math.max(0, 1.0 - localY / 95) * 0.45;
-  const gyroidCarve = (0.58 - Math.abs(g1)) * 1.15 * CFG_GYROID * lowTunnelBoost * upperCaveTaper * (0.35 + 0.65 * proximityCalm);
+  const lowTunnelBoost = 1.0 + Math.max(0, 1.0 - depthFrac * 1.6) * 0.50;
+  const gyroidCarve = (0.58 - Math.abs(g1)) * 1.15 * CFG_GYROID * lowTunnelBoost * upperCaveTaper * (0.35 + 0.65 * proximityCalm) * (0.55 + 0.48 * rugged);
   d -= Math.max(0, gyroidCarve);
 
-  if (includeFineDetails && localY > 18 && localY < 175 && proximityCalm > 0.2) {
+  if (includeFineDetails && depthFrac > 0.12 && depthFrac < 0.85 && proximityCalm > 0.2) {
     const rampWave = Math.sin(localY * 0.075 + x * 0.022 + z * 0.018 + SEED * 0.5);
     if (rampWave > 0.72) {
       const rampBoost = (rampWave - 0.72) / 0.28;
@@ -253,7 +305,7 @@ export function sampleWorldDensityWithColumn(x, y, z, col, includeFineDetails = 
   const wA = fbm3(x * scale, localY * scale * 0.9, z * scale, SEED + 101, 2);
   const wB = fbm3(x * scale + 31.4, localY * scale * 0.9 - 12.7, z * scale + 19.2, SEED + 211, 2);
   const wormDist = Math.hypot(wA, wB);
-  const lowBoost = localY < 80 ? 1.25 : 1.0;
+  const lowBoost = depthFrac < 0.45 ? 1.25 : 1.0;
   const tunnelRadius = (0.24 + CFG_WORMHOLES * 0.26) * lowBoost * (0.45 + 0.55 * upperCaveTaper);
   if (wormDist < tunnelRadius) {
     d -= (1 - wormDist / tunnelRadius) * 2.3 * (0.35 + 0.65 * upperCaveTaper);
@@ -266,7 +318,7 @@ export function sampleWorldDensityWithColumn(x, y, z, col, includeFineDetails = 
     d = d * (1 - openMask * 0.88) + openAirTarget * (openMask * 0.88);
   }
 
-  if (includeFineDetails && col.hasBridge && localY > 80 && localY < 190) {
+  if (includeFineDetails && col.hasBridge && depthFrac > 0.40 && depthFrac < 0.92) {
     const band1 = Math.exp(-Math.pow((localY - col.deckY1) / 11.5, 2));
     const band2 = Math.exp(-Math.pow((localY - col.deckY2) / 10.5, 2));
     const ribbon1 = Math.max(0, (col.bWeb1 - 0.82) / 0.18) * band1;
@@ -277,7 +329,7 @@ export function sampleWorldDensityWithColumn(x, y, z, col, includeFineDetails = 
     }
   }
 
-  d = Math.max(d, (8.0 - localY) * 0.35);
+  d = Math.max(d, (karstFloor - localY) * 0.32);
   return d;
 }
 
@@ -288,14 +340,17 @@ export function sampleWorldDensity(x, y, z) {
 export function findTopSurfaceY(x, z) {
   const col = sampleColumnContext(x, z);
   const macroY = col.macroY;
-  for (let ly = 205; ly >= 6; ly -= 3.5) {
+  const startLy = col.localCeiling + 12;
+  const endLy = col.karstFloor + 6;
+  for (let ly = startLy; ly >= endLy; ly -= 3.5) {
     const yTest = macroY + ly;
     if (
       sampleWorldDensityWithColumn(x, yTest, z, col, false) > 0 &&
       sampleWorldDensityWithColumn(x, yTest - 6.0, z, col, false) > 0
     ) {
       let grounded = true;
-      for (let sy = yTest - 10; sy >= macroY + 8; sy -= 12) {
+      const floorCheckY = macroY + col.karstFloor + 8;
+      for (let sy = yTest - 10; sy >= floorCheckY; sy -= 12) {
         if (sampleWorldDensityWithColumn(x, sy, z, col, false) <= 0) {
           grounded = false;
           break;
@@ -304,13 +359,14 @@ export function findTopSurfaceY(x, z) {
       if (!grounded) continue;
 
       let y = yTest;
-      while (sampleWorldDensityWithColumn(x, y + 0.7, z, col, false) > 0 && y < macroY + 210) {
+      const maxY = macroY + col.localCeiling + 20;
+      while (sampleWorldDensityWithColumn(x, y + 0.7, z, col, false) > 0 && y < maxY) {
         y += 0.7;
       }
       return y + 0.35;
     }
   }
-  return macroY + 12;
+  return macroY + col.karstFloor + 12;
 }
 
 export function raymarchWorldDensity(origin, dir, nearDist, farDist, outPoint = null) {
@@ -321,9 +377,9 @@ export function raymarchWorldDensity(origin, dir, nearDist, farDist, outPoint = 
     const py = origin.y + dir.y * t;
     const pz = origin.z + dir.z * t;
     const macroY = getMacroElevation(px, pz);
-    if (py - macroY >= 212) {
+    if (py - macroY >= 455) {
       prevT = t;
-      t += 44;
+      t += 48;
       continue;
     }
     if (sampleWorldDensity(px, py, pz) > 0) {
@@ -353,19 +409,23 @@ export function estimateApproxSurfaceY(x, z) {
   const rSanctum = Math.hypot(x - SANCTUM_X, z - SANCTUM_Z);
   if (rSanctum < 220) return macroY + 10;
 
-  const vert = getVerticalityFactor(x, z);
+  const vert = getVerticalityFactor(x, z) * CFG_VERT_MULT;
   const proximityCalm = smoothstep(220, 6200, rSanctum);
+  const localCeiling = getMidScaleCeiling(x, z, proximityCalm);
+  const karstFloor = getKarstFloor(x, z, localCeiling, proximityCalm);
+  const rugged = getRuggedness(x, z);
 
   const rockN = fbm3(x * 0.0065, 0.35, z * 0.0065, SEED, 2);
-  const baseTop = Math.min(185, 210 * (0.62 / (1.02 / Math.max(0.24, vert))));
-  let approxLocalY = Math.max(12, Math.min(198, baseTop + rockN * 68 * proximityCalm));
+  const slab = Math.max(35, localCeiling - karstFloor);
+  const baseFrac = Math.min(0.95, 0.68 / (1.02 / Math.max(0.24, vert)));
+  let approxLocalY = karstFloor + Math.max(10, Math.min(slab, slab * baseFrac + rockN * 68 * rugged * proximityCalm));
 
   const basinNoise = fbm3(x * 0.0017, 0.25, z * 0.0017, SEED + 613, 2);
   const threshold = 0.55 - CFG_OPEN_BASINS * 0.72;
   const rawOpen = Math.max(0, Math.min(1, (basinNoise - threshold) / 0.42));
   const openMask = rawOpen * rawOpen * (3 - 2 * rawOpen);
   if (openMask > 0.001) {
-    const valleyFloor = 22 + fbm3(x * 0.006, 0.0, z * 0.006, SEED + 701, 2) * 14;
+    const valleyFloor = karstFloor + 18 + fbm3(x * 0.006, 0.0, z * 0.006, SEED + 701, 2) * 14;
     approxLocalY = approxLocalY * (1 - openMask * 0.88) + valleyFloor * (openMask * 0.88);
   }
 
@@ -415,14 +475,29 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   const originX = cx * chunkSize;
   const originZ = cz * chunkSize;
 
-  const m0 = getMacroElevation(originX, originZ);
-  const m1 = getMacroElevation(originX + chunkSize, originZ);
-  const m2 = getMacroElevation(originX, originZ + chunkSize);
-  const m3 = getMacroElevation(originX + chunkSize, originZ + chunkSize);
-  const minMacro = Math.min(m0, m1, m2, m3);
-  const maxMacro = Math.max(m0, m1, m2, m3);
-  const baseMacroY = Math.floor((minMacro - 10) / voxelSize) * voxelSize;
-  const localCellsY = Math.max(cellsYBase, Math.ceil((maxMacro + 225 - baseMacroY) / voxelSize));
+  // Measure tight vertical slab bounds [minFloor .. maxTop] across 5 chunk points
+  let minFloor = Infinity;
+  let maxTop = -Infinity;
+  const samplePts = [
+    [originX, originZ],
+    [originX + chunkSize, originZ],
+    [originX, originZ + chunkSize],
+    [originX + chunkSize, originZ + chunkSize],
+    [originX + chunkSize * 0.5, originZ + chunkSize * 0.5],
+  ];
+  for (let i = 0; i < samplePts.length; i++) {
+    const sxP = samplePts[i][0];
+    const szP = samplePts[i][1];
+    const m = getMacroElevation(sxP, szP);
+    const rS = Math.hypot(sxP - SANCTUM_X, szP - SANCTUM_Z);
+    const pC = smoothstep(220, 6200, rS);
+    const ceilL = getMidScaleCeiling(sxP, szP, pC);
+    const floorL = getKarstFloor(sxP, szP, ceilL, pC);
+    if (m + floorL < minFloor) minFloor = m + floorL;
+    if (m + ceilL > maxTop) maxTop = m + ceilL;
+  }
+  const baseMacroY = Math.floor((minFloor - 22) / voxelSize) * voxelSize;
+  const localCellsY = Math.max(cellsYBase, Math.ceil((maxTop + 34 - baseMacroY) / voxelSize));
 
   const sx = cellsXZ + 2;
   const sy = localCellsY + 2;
@@ -438,7 +513,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     _colMacroBuf = new Float32Array(sx * sz);
   }
   const grid = _gridBuf;
-  const colMacroY = _colMacroBuf;
+  const colFloorY = _colMacroBuf;
   const strideZ = sx * sy;
   const strideY = sx;
   const includeFineDetails = voxelSize < 15;
@@ -449,7 +524,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     for (let ix = 0; ix < sx; ix++) {
       const wx = originX + (ix - 1) * voxelSize;
       const col = sampleColumnContext(wx, wz);
-      colMacroY[iz * sx + ix] = col.macroY;
+      colFloorY[iz * sx + ix] = col.macroY + col.karstFloor;
       for (let iy = 0; iy < sy; iy++) {
         const wy = baseMacroY + (iy - 1) * voxelSize;
         grid[zOff + iy * strideY + ix] = sampleWorldDensityWithColumn(wx, wy, wz, col, includeFineDetails);
@@ -477,7 +552,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
         const wy = baseMacroY + (iy - 1) * voxelSize;
         const yzOff = zOff + iy * strideY;
         for (let ix = 0; ix < sx; ix++) {
-          if (wy <= colMacroY[iz * sx + ix] + bedrockKeep) continue;
+          if (wy <= colFloorY[iz * sx + ix] + bedrockKeep) continue;
           const idx = yzOff + ix;
           if (grid[idx] <= 0) continue;
 
@@ -507,7 +582,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     for (let iz = 0; iz < sz; iz++) {
       const zOff = iz * strideZ;
       for (let ix = 0; ix < sx; ix++) {
-        const maxBedrockY = colMacroY[iz * sx + ix] + bedrockMargin;
+        const maxBedrockY = colFloorY[iz * sx + ix] + bedrockMargin;
         for (let iy = 0; iy < sy; iy++) {
           const wy = baseMacroY + (iy - 1) * voxelSize;
           if (wy > maxBedrockY) break;
@@ -536,9 +611,10 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     }
 
     const hasSupportBelow = (wx, wy, wz) => {
-      const floorY = getMacroElevation(wx, wz) + 8;
-      for (let y = wy; y >= floorY; y -= 10) {
-        if (sampleWorldDensity(wx, y, wz) <= 0) return false;
+      const c = sampleColumnContext(wx, wz);
+      const floorY = c.macroY + c.karstFloor + 8;
+      for (let y = wy; y >= floorY; y -= 12) {
+        if (sampleWorldDensityWithColumn(wx, y, wz, c, false) <= 0) return false;
       }
       return true;
     };
