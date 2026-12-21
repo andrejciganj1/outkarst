@@ -315,7 +315,7 @@ fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
     d = mix(d, openAirTarget, openMask * 0.88);
   }
 
-  if (params.extra.x > 0.5 && depthFrac > 0.40 && depthFrac < 0.90 && proximityCalm > 0.25 && openMask < 0.55) {
+  if (params.extra.y > 0.5 && depthFrac > 0.40 && depthFrac < 0.90 && proximityCalm > 0.25 && openMask < 0.55) {
     let bWeb1 = 1.0 - abs(fbm3(x * 0.0052, 0.1, z * 0.0052, ${(TERRAIN_CFG.SEED + 809).toFixed(1)}));
     let bWeb2 = 1.0 - abs(fbm3(x * 0.0046 + 19.3, 0.4, z * 0.0046 - 11.7, ${(TERRAIN_CFG.SEED + 919).toFixed(1)}));
     if (bWeb1 > 0.82 || bWeb2 > 0.84) {
@@ -821,7 +821,8 @@ export class GPUClipmapTerrain {
     } else {
       f32[8] = f32[9] = f32[10] = f32[11] = 0;
     }
-    f32[12] = ring.index === 0 ? 1.0 : 0.0; // Fine ramps & sky-bridges on Ring 0
+    f32[12] = ring.index === 0 ? 1.0 : 0.0; // Fine cliff ramps on Ring 0
+    f32[13] = ring.index <= 1 ? 1.0 : 0.0;  // Sky-bridges on Ring 0 + Ring 1 (prevents pop-in at 320m!)
 
     this.device.queue.writeBuffer(this.paramsBuf, 0, this._pData);
     this.device.queue.writeBuffer(ring.indGpuBuf, 0, this._zeroIndirect);
