@@ -4,7 +4,6 @@ import {
   attribute,
   positionLocal,
   positionWorld,
-  normalWorld,
   vertexColor,
   vec3,
   float,
@@ -94,7 +93,7 @@ export function buildVolumetricWorld(scene, renderer) {
   // 1. 4-Ring GPU-Resident Clipmap 3D Terrain (0m -> 17.8 km diameter in 4 drawIndirect calls!)
   const uPlayerPos = uniform(new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z));
 
-  // TSL Procedural Rock Micro-Detail: stratified mineral grain + crevice AO + subtle chasm depth tint
+  // TSL Procedural Rock Micro-Detail: stratified mineral grain (fades smoothly with distance -> zero moire!)
   const distToCam = length(positionWorld.xz.sub(uPlayerPos.xz));
   const detailFade = float(1.0).sub(smoothstep(110.0, 480.0, distToCam));
   const strataWave = sin(
@@ -105,7 +104,6 @@ export function buildVolumetricWorld(scene, renderer) {
   const microGrain = sin(positionWorld.x.mul(0.71).add(positionWorld.z.mul(0.53)))
     .mul(cos(positionWorld.z.mul(0.67).sub(positionWorld.y.mul(0.49))));
   const detailMod = float(1.0).add(strataWave.mul(0.065).add(microGrain.mul(0.055)).mul(detailFade));
-  const creviceAO = mix(float(0.82), float(1.06), clamp(normalWorld.y.mul(0.5).add(0.5), 0.0, 1.0));
 
   const terrainMat = new THREE.MeshStandardNodeMaterial({
     vertexColors: false,
@@ -114,7 +112,7 @@ export function buildVolumetricWorld(scene, renderer) {
     flatShading: true,
     side: THREE.FrontSide,
   });
-  terrainMat.colorNode = vertexColor().rgb.mul(detailMod).mul(creviceAO);
+  terrainMat.colorNode = vertexColor().rgb.mul(detailMod);
   terrainMat.roughnessNode = clamp(float(0.88).add(microGrain.mul(0.10).mul(detailFade)), 0.74, 0.98);
 
   const gpuTerrain = new GPUClipmapTerrain(renderer, scene, terrainMat);
