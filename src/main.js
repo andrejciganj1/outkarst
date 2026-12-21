@@ -430,6 +430,42 @@ let saveToastTimer = null;
 
 const SAVE_KEY = 'outkarst_save_v4';
 
+// Optional debug spawn via URL params:
+//   ?x=-249.9&y=616.4&z=9703.3&yaw=355&pitch=-16
+//   ?pos=-249.9,616.4,9703.3  (or ?pos=-249.9,9703.3 to auto-place on surface)
+//   &autostart=1 to skip the title screen immediately
+function parseDebugSpawnParams() {
+  const qs = new URLSearchParams(window.location.search);
+  let x = parseFloat(qs.get('x'));
+  let y = parseFloat(qs.get('y'));
+  let z = parseFloat(qs.get('z'));
+  const posParam = qs.get('pos');
+  if (posParam) {
+    const parts = posParam.split(',').map((s) => parseFloat(s.trim()));
+    if (parts.length === 2 && Number.isFinite(parts[0]) && Number.isFinite(parts[1])) {
+      x = parts[0];
+      z = parts[1];
+    } else if (parts.length >= 3 && parts.slice(0, 3).every(Number.isFinite)) {
+      x = parts[0];
+      y = parts[1];
+      z = parts[2];
+    }
+  }
+  if (!Number.isFinite(x) || !Number.isFinite(z)) return null;
+  const yawDeg = parseFloat(qs.get('yaw'));
+  const pitchDeg = parseFloat(qs.get('pitch'));
+  const autostart = qs.get('autostart') === '1' || qs.get('autostart') === 'true';
+  return {
+    x,
+    y: Number.isFinite(y) ? y : null,
+    z,
+    yaw: Number.isFinite(yawDeg) ? (yawDeg * Math.PI) / 180 : null,
+    pitch: Number.isFinite(pitchDeg) ? (pitchDeg * Math.PI) / 180 : null,
+    autostart,
+  };
+}
+const DEBUG_SPAWN = parseDebugSpawnParams();
+
 function showSaveToast(message) {
   saveToast.textContent = message;
   saveToast.classList.remove('hidden');
@@ -980,7 +1016,9 @@ async function bootGame() {
 
   setLoadingProgress(52, 'DISPATCHING 17.6 KM 3D TERRAIN ON GPU...');
   await nextFrame();
-  world.ensureChunksAround(SPAWN_POS.x, SPAWN_POS.z);
+  const bootX = DEBUG_SPAWN ? DEBUG_SPAWN.x : SPAWN_POS.x;
+  const bootZ = DEBUG_SPAWN ? DEBUG_SPAWN.z : SPAWN_POS.z;
+  world.ensureChunksAround(bootX, bootZ);
 
   setLoadingProgress(70, 'AWAKENING THE ARBITER PRISM...');
   await nextFrame();
@@ -989,7 +1027,7 @@ async function bootGame() {
   setLoadingProgress(82, 'ARMING SENTINEL LASER TOWERS...');
   await nextFrame();
   laserTowers = new LaserTowerManager(scene, world);
-  player = new Player(camera, world);
+  player = new Player(camera, world, DEBUG_SPAWN);
 
   setLoadingProgress(92, 'BAKING 20 KM SHADOW TOPOGRAPHY...');
   await nextFrame();
@@ -1003,7 +1041,18 @@ async function bootGame() {
   await nextFrame();
 
   refreshSaveButtons();
-  showOnlyOverlay(overlayTitle);
+  if (DEBUG_SPAWN) {
+    lastAutoSavePos.copy(player.position);
+    if (DEBUG_SPAWN.autostart) {
+      gameState = 'PLAYING';
+      showOnlyOverlay(null);
+    } else {
+      showOnlyOverlay(overlayTitle);
+    }
+    showSaveToast(`DEBUG SPAWN (${Math.round(player.position.x)}, ${Math.round(player.position.y)}, ${Math.round(player.position.z)})`);
+  } else {
+    showOnlyOverlay(overlayTitle);
+  }
   clock.start();
   animate();
 }

@@ -19,9 +19,10 @@ const JUMP_VELOCITY = 13.5; // ~6m normal jump
 const HIGH_JUMP_VELOCITY = 21.5; // Shift+Space ~15m ledge jump!
 
 export class Player {
-  constructor(camera, world) {
+  constructor(camera, world, customSpawn = null) {
     this.camera = camera;
     this.world = world;
+    this.customSpawn = customSpawn;
     this.raycaster = new THREE.Raycaster();
 
     this.horizDirs = Array.from({ length: 8 }, (_, i) => {
@@ -127,12 +128,17 @@ export class Player {
     });
   }
 
-  reset() {
-    const startY = findTopSurfaceY(SPAWN_POS.x, SPAWN_POS.z) + 0.8;
-    this.position.set(SPAWN_POS.x, startY, SPAWN_POS.z);
+  reset(customSpawn = this.customSpawn) {
+    const hasCustom = customSpawn && Number.isFinite(customSpawn.x) && Number.isFinite(customSpawn.z);
+    const sx = hasCustom ? customSpawn.x : SPAWN_POS.x;
+    const sz = hasCustom ? customSpawn.z : SPAWN_POS.z;
+    const startY = hasCustom && Number.isFinite(customSpawn.y)
+      ? customSpawn.y
+      : findTopSurfaceY(sx, sz) + 0.8;
+    this.position.set(sx, startY, sz);
     this.velocity.set(0, 0, 0);
-    this.yaw = 0;
-    this.pitch = 0.06;
+    this.yaw = hasCustom && Number.isFinite(customSpawn.yaw) ? customSpawn.yaw : 0;
+    this.pitch = hasCustom && Number.isFinite(customSpawn.pitch) ? customSpawn.pitch : 0.06;
     this.eyeHeight = STAND_EYE_HEIGHT;
     this.lean = 0;
     this.leanOffset.set(0, 0, 0);
@@ -147,7 +153,7 @@ export class Player {
     this.flashlight.intensity = 0;
     this.bobPhase = 0;
     this.stepAccum = 0;
-    this.world.ensureChunksAround(this.position.x, this.position.z, 50);
+    this.world.ensureChunksAround(this.position.x, this.position.z);
     this._syncCamera(0);
   }
 
