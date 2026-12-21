@@ -25,9 +25,9 @@ renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0c1120);
-// Cosmic twilight-indigo horizon fog matching the nebula sky so distant mountains
-// read as dramatic layered silhouettes instead of fading into pitch-black!
-scene.fog = new THREE.FogExp2(0x131a2c, 0.000062);
+// Cosmic twilight-indigo horizon fog matching the nebula sky so distant 3D mountains (up to 8.8km+)
+// read as dramatic layered silhouettes instead of washing out!
+scene.fog = new THREE.FogExp2(0x131a2c, 0.000044);
 
 const camera = new THREE.PerspectiveCamera(
   64,
@@ -1016,19 +1016,17 @@ async function bootGame() {
   await nextFrame();
   world = buildVolumetricWorld(scene);
 
-  // Pre-build ALL 3 LOD tiers (LOD0 + LOD1 + LOD2 = full 7 km diameter 3D terrain) around Spawn
-  // in smooth ~28ms async slices so every cliff, canyon & far cavern is 100% loaded on frame 1!
-  const targetChunks = 320;
+  // Kick off parallel Web Worker meshing for ALL 4 LOD tiers (0m -> 8.8 km radius = 17.6 km diameter!)
+  world.ensureChunksAround(SPAWN_POS.x, SPAWN_POS.z);
   let guard = 0;
-  while (!world.isAllChunksReady() && guard < 120) {
+  while (!world.isAllChunksReady() && guard < 300) {
     guard++;
-    world.ensureChunksAround(SPAWN_POS.x, SPAWN_POS.z, 28);
-    const frac = Math.min(1, world.getLoadedChunkCount() / targetChunks);
+    const frac = world.getLoadFraction();
     setLoadingProgress(
-      Math.round(16 + frac * 52),
-      `SCULPTING 3D VOLUMETRIC TERRAIN (${world.getLoadedChunkCount()} CHUNKS)...`
+      Math.round(16 + frac * 54),
+      `SCULPTING 17.6 KM 3D TERRAIN (${world.getLoadedChunkCount()} CHUNKS)...`
     );
-    await nextFrame();
+    await new Promise((r) => setTimeout(r, 25));
   }
 
   setLoadingProgress(72, 'AWAKENING THE ARBITER PRISM...');
