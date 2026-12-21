@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { SPAWN_X, SPAWN_Z, SANCTUM_X, SANCTUM_Z } from './terrainMath.js';
 
 // 4-Ring Nested GPU-Resident Clipmap 3D Volumetric Terrain Engine
 // Runs 5 WGSL Compute Passes (2D column prepass -> 3D SDF -> GPU thin-sheet pruner ->
@@ -138,14 +139,14 @@ fn gyroid(x: f32, y: f32, z: f32) -> f32 {
 }
 
 fn getMacroElevation(x: f32, z: f32) -> f32 {
-  let rSanctum = length(vec2<f32>(x, z + 9500.0));
+  let rSanctum = length(vec2<f32>(x - ${SANCTUM_X.toFixed(1)}, z - ${SANCTUM_Z.toFixed(1)}));
   let continent = fbm2(x * 0.00014 + 3.1, z * 0.00014 - 1.7, 3);
   let ridges = abs(fbm2(x * 0.00024 - 5.2, z * 0.00024 + 4.4, 2));
   let plates = fbm2(x * 0.00038 + 9.8, z * 0.00038 + 2.1, 2);
 
   var macroY = 380.0 + continent * 340.0 + ridges * 240.0 + plates * 130.0;
 
-  let dSpawn = length(vec2<f32>(x, z - 10500.0));
+  let dSpawn = length(vec2<f32>(x - ${SPAWN_X.toFixed(1)}, z - ${SPAWN_Z.toFixed(1)}));
   let spawnBlend = 1.0 - smoothstep(260.0, 1350.0, dSpawn);
   macroY = mix(macroY, 780.0, spawnBlend);
 
@@ -167,7 +168,7 @@ fn computeColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let wz = params.origin.y + f32(gid.y) * params.origin.z;
 
   let macroY = getMacroElevation(wx, wz);
-  let rSanctum = length(vec2<f32>(wx, wz + 9500.0));
+  let rSanctum = length(vec2<f32>(wx - ${SANCTUM_X.toFixed(1)}, wz - ${SANCTUM_Z.toFixed(1)}));
   let cIdx = gid.y * gx + gid.x;
 
   if (rSanctum < 190.0) {
