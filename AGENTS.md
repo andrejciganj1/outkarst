@@ -4,7 +4,7 @@ Guide for AI coding agents working in this repository.
 
 ## Project Overview
 
-**HUNTED** is a 100% client-side Three.js + Vite first-person 3D stealth & exploration game (no backend, no external texture/audio assets — everything is procedural).
+**OUTKARST** is a 100% client-side Three.js + Vite first-person 3D stealth & exploration game (no backend, no external texture/audio assets — everything is procedural).
 
 ## Commands
 

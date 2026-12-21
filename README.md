@@ -1,4 +1,4 @@
-# HUNTED
+# OUTKARST
 
 A first-person 3D stealth and exploration game built with **Three.js** and **Vite**, set across a **20 km procedural 3D volumetric continent**.
 
@@ -7,8 +7,8 @@ Traverse towering cliffs, labyrinthine underground wormholes, natural sky-bridge
 ## Play Online
 
 Once GitHub Pages is enabled for this repository:
-- **Main Game**: `https://andrejciganj1.github.io/hunted/`
-- **3D Volumetric Terrain Lab**: `https://andrejciganj1.github.io/hunted/terrain-lab.html`
+- **Main Game**: https://andrejciganj1.github.io/outkarst/
+- **3D Volumetric Terrain Lab**: https://andrejciganj1.github.io/outkarst/terrain-lab.html
 
 ## Features
 
@@ -50,3 +50,7 @@ Open `http://localhost:5173/` for the game, or `http://localhost:5173/terrain-la
 npm run build
 npm run preview
 ```
+
+## License
+
+[MIT](./LICENSE)

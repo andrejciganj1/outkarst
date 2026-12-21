@@ -470,7 +470,7 @@ function refreshSaveButtons() {
     btnContinueTitle.classList.add('hidden');
     btnStart.classList.add('primary-btn');
     btnStart.classList.remove('secondary-btn');
-    btnStart.textContent = 'ENTER THE BASIN';
+    btnStart.textContent = 'ENTER THE KARST';
 
     btnLoadPause.classList.add('hidden');
     btnLoadCaught.classList.add('hidden');
@@ -566,7 +566,7 @@ function triggerVictory() {
   gameState = 'VICTORY';
   audio.playVictory();
   document.exitPointerLock?.();
-  victoryStats.textContent = `You crossed the basin in ${runTime.toFixed(1)}s and reached the shelter of the Spire.`;
+  victoryStats.textContent = `You crossed the karst in ${runTime.toFixed(1)}s and reached the shelter of the Sanctum.`;
   showOnlyOverlay(overlayVictory);
 }
 
@@ -710,7 +710,7 @@ function captureDebugScreenshot() {
   ctx.fillText(line3, pad * 2, pad + lineH * 2.95);
 
   const link = document.createElement('a');
-  link.download = `hunted_x${Math.round(px)}_y${Math.round(py)}_z${Math.round(pz)}.png`;
+  link.download = `outkarst_x${Math.round(px)}_y${Math.round(py)}_z${Math.round(pz)}.png`;
   link.href = out.toDataURL('image/png');
   link.click();
 
