@@ -1043,13 +1043,33 @@ async function bootGame() {
   refreshSaveButtons();
   if (DEBUG_SPAWN) {
     lastAutoSavePos.copy(player.position);
+
+    // Place a bright 1m x 1m x 1m reference cube 4m ahead on the collision floor for instant scale & height check!
+    const lookYaw = player.yaw;
+    const bx = player.position.x - Math.sin(lookYaw) * 4.5;
+    const bz = player.position.z - Math.cos(lookYaw) * 4.5;
+    const rc = new THREE.Raycaster(
+      new THREE.Vector3(bx, player.position.y + 8, bz),
+      new THREE.Vector3(0, -1, 0),
+      0.05,
+      40
+    );
+    const hits = rc.intersectObjects(world.getCollisionMeshesNear(bx, bz), false);
+    const floorY = hits.length > 0 ? hits[0].point.y : player.position.y;
+    const boxMesh = new THREE.Mesh(
+      new THREE.BoxGeometry(1.0, 1.0, 1.0),
+      new THREE.MeshStandardMaterial({ color: 0xff3bd4, emissive: 0x881066, roughness: 0.35 })
+    );
+    boxMesh.position.set(bx, floorY + 0.5, bz);
+    scene.add(boxMesh);
+
     if (DEBUG_SPAWN.autostart) {
       gameState = 'PLAYING';
       showOnlyOverlay(null);
     } else {
       showOnlyOverlay(overlayTitle);
     }
-    showSaveToast(`DEBUG SPAWN (${Math.round(player.position.x)}, ${Math.round(player.position.y)}, ${Math.round(player.position.z)})`);
+    showSaveToast(`DEBUG SPAWN (${Math.round(player.position.x)}, ${Math.round(player.position.y)}, ${Math.round(player.position.z)}) · 1m BOX AT Y:${floorY.toFixed(1)}`);
   } else {
     showOnlyOverlay(overlayTitle);
   }
