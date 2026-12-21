@@ -39,4 +39,5 @@ npm run preview  # Preview dist/ locally
 - **Original IP only**: Keep all entity names and visuals original (The Arbiter / Astral Prism / Sanctum — no Tolkien/LOTR terminology).
 - **CPU/GPU bit-exact hash**: Always keep `hashU32` / `hash2` / `hash3` bit-identical between `terrainMath.js` and `gpuTerrain.js` so CPU collision and GPU visuals never diverge.
 - **Collision matches rendered meshes**: Do not add raw `sampleWorldDensity` collision push-out in `player.js` — pruned thin sheets and erased floating blobs still have raw density `> 0` and would create invisible mid-air walls/floors.
+- **Live WebGPU verification**: After any shader, material, TSL, renderer, or terrain geometry change, do not rely on `npm run build` alone — verify the live page in headless Chrome with Metal WebGPU (`--headless=new --enable-unsafe-webgpu --use-angle=metal` + CDP) to confirm zero console/WGSL errors and inspect a captured screenshot before reporting the fix.
 - **GitHub Pages compatibility**: Keep `base: './'` in `vite.config.js` and relative links (`./index.html`) so both root and `/<repo>/` subpath hosting work cleanly.
