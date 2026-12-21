@@ -8,30 +8,11 @@ export const SANCTUM_X = 0;
 export const SANCTUM_Z = -9500; // 20.0 km expedition!
 export const SANCTUM_WIN_RADIUS = 34;
 
-// 4-Tier Nested Power-of-Two 3D Volumetric LOD (ZERO overlap between tiers!):
-//   LOD0: 110m chunks (5m voxels)   -> ~330m radius (full detail + collision + shadows)
-//   LOD1: 220m chunks (20m voxels)  -> ~1.1 km radius
-//   LOD2: 440m chunks (40m voxels)  -> ~2.6 km radius
-//   LOD3: 880m chunks (80m voxels)  -> ~8.8 km radius (17.6 km diameter of real 3D terrain!)
+// CPU LOD0 Collision Proxy Grid (matches GPU Ring 0 5m isotropic voxels!)
 export const CELLS_XZ = 22;
 export const CELLS_Y = 44;
 export const VOXEL_SIZE = 5.0;
 export const CHUNK_WORLD_SIZE = CELLS_XZ * VOXEL_SIZE; // 110m
-
-export const LOD1_CELLS_XZ = 11;
-export const LOD1_CELLS_Y = 12;
-export const LOD1_VOXEL_SIZE = 20.0;
-export const LOD1_CHUNK_SIZE = LOD1_CELLS_XZ * LOD1_VOXEL_SIZE; // 220m
-
-export const LOD2_CELLS_XZ = 11;
-export const LOD2_CELLS_Y = 6;
-export const LOD2_VOXEL_SIZE = 40.0;
-export const LOD2_CHUNK_SIZE = LOD2_CELLS_XZ * LOD2_VOXEL_SIZE; // 440m
-
-export const LOD3_CELLS_XZ = 11;
-export const LOD3_CELLS_Y = 4;
-export const LOD3_VOXEL_SIZE = 80.0;
-export const LOD3_CHUNK_SIZE = LOD3_CELLS_XZ * LOD3_VOXEL_SIZE; // 880m
 
 // Tuned 4-layer 3D volumetric parameters (from WebGPU Compute Terrain Lab)
 const SEED = 42;
@@ -481,7 +462,7 @@ let _bfsBuf = new Int32Array(0);
 let _vertIdxBuf = new Int32Array(0);
 const _cornerVals = new Float32Array(8);
 
-export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ = CELLS_XZ, cellsYBase = CELLS_Y) {
+export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ = CELLS_XZ, cellsYBase = CELLS_Y, collisionOnly = false) {
   const chunkSize = cellsXZ * voxelSize;
   const originX = cx * chunkSize;
   const originZ = cz * chunkSize;
@@ -785,12 +766,15 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   if (verts.length === 0) return null;
 
   const positions = [];
-  const colors = [];
+  const colors = collisionOnly ? null : [];
 
   const emitTri = (i0, i1, i2) => {
     const ax = verts[i0 * 3], ay = verts[i0 * 3 + 1], az = verts[i0 * 3 + 2];
     const bx = verts[i1 * 3], by = verts[i1 * 3 + 1], bz = verts[i1 * 3 + 2];
     const cxP = verts[i2 * 3], cyP = verts[i2 * 3 + 1], czP = verts[i2 * 3 + 2];
+
+    positions.push(ax, ay, az, bx, by, bz, cxP, cyP, czP);
+    if (collisionOnly) return;
 
     const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
     const e2x = cxP - ax, e2y = cyP - ay, e2z = czP - az;
@@ -827,7 +811,6 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
       }
     }
 
-    positions.push(ax, ay, az, bx, by, bz, cxP, cyP, czP);
     colors.push(r, g, b, r, g, b, r, g, b);
   };
 
@@ -882,6 +865,6 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   if (positions.length === 0) return null;
   return {
     positions: new Float32Array(positions),
-    colors: new Float32Array(colors),
+    colors: collisionOnly ? null : new Float32Array(colors),
   };
 }

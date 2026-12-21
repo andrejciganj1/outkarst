@@ -1,14 +1,14 @@
 import { buildVolumetricChunkData } from './terrainMath.js';
 
 self.onmessage = (e) => {
-  const { lod, cx, cz, key, voxelSize, cellsXZ, cellsYBase } = e.data;
-  const data = buildVolumetricChunkData(cx, cz, voxelSize, cellsXZ, cellsYBase);
+  const { cx, cz, key, voxelSize, cellsXZ, cellsYBase } = e.data;
+  const data = buildVolumetricChunkData(cx, cz, voxelSize, cellsXZ, cellsYBase, true);
   if (data) {
     self.postMessage(
-      { lod, cx, cz, key, positions: data.positions, colors: data.colors },
-      [data.positions.buffer, data.colors.buffer]
+      { cx, cz, key, positions: data.positions },
+      [data.positions.buffer]
     );
   } else {
-    self.postMessage({ lod, cx, cz, key, positions: null, colors: null });
+    self.postMessage({ cx, cz, key, positions: null });
   }
 };

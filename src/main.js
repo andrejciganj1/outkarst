@@ -428,7 +428,7 @@ let runTime = 0;
 let lastAutoSavePos = new THREE.Vector3(0, 0, 9999);
 let saveToastTimer = null;
 
-const SAVE_KEY = 'hunted_save_v3';
+const SAVE_KEY = 'outkarst_save_v4';
 
 function showSaveToast(message) {
   saveToast.textContent = message;
@@ -860,7 +860,7 @@ function animate() {
   const coronaScale = 2620 + pulsarPulse * 240;
   pulsarCorona.scale.set(coronaScale, coronaScale, 1);
 
-  world.update(dt, elapsed, player.position, -Math.sin(player.yaw), -Math.cos(player.yaw));
+  world.update(dt, elapsed, player.position);
 
   if (gameState === 'PLAYING') {
     runTime += dt;
@@ -877,11 +877,14 @@ function animate() {
       onLaserHitPlayer: () => triggerCaught('STRUCK BY SENTINEL LASER'),
     });
 
-    // Check Speed Surge buff pickups (> 10 km from the Eye)
+    // Check Speed Surge buff pickups (> 10 km from the Arbiter)
     for (let i = 0; i < world.speedBuffs.length; i++) {
       const b = world.speedBuffs[i];
       if (b.cooldown > 0) continue;
-      if (Math.hypot(player.position.x - b.x, player.position.z - b.z) < 4.8) {
+      if (
+        Math.hypot(player.position.x - b.x, player.position.z - b.z) < 4.8 &&
+        Math.abs(player.position.y - b.baseY) < 4.5
+      ) {
         b.cooldown = 45;
         b.mesh.visible = false;
         player.activateSpeedBoost(14);

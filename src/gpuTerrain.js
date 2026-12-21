@@ -347,8 +347,10 @@ fn pruneAtoB(@builtin(global_invocation_id) gid: vec3<u32>) {
   let sz = gx * gy;
   let idx = gid.z * sz + gid.y * sy + gid.x;
   let d = densityA[idx];
+  let karstFloor = cols[gid.z * gx + gid.x].a.z;
+  let localY = ${LOCAL_Y_MIN.toFixed(1)} + f32(gid.y) * (${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u));
 
-  if (d <= 0.0 || gid.y <= 3u || gid.x == 0u || gid.z == 0u || gid.x >= gx - 1u || gid.y >= gy - 1u || gid.z >= gz - 1u) {
+  if (d <= 0.0 || localY <= karstFloor + 12.0 || gid.x == 0u || gid.z == 0u || gid.x >= gx - 1u || gid.y >= gy - 1u || gid.z >= gz - 1u) {
     densityB[idx] = d;
     return;
   }
@@ -377,8 +379,10 @@ fn pruneBtoA(@builtin(global_invocation_id) gid: vec3<u32>) {
   let sz = gx * gy;
   let idx = gid.z * sz + gid.y * sy + gid.x;
   let d = densityB[idx];
+  let karstFloor = cols[gid.z * gx + gid.x].a.z;
+  let localY = ${LOCAL_Y_MIN.toFixed(1)} + f32(gid.y) * (${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u));
 
-  if (d <= 0.0 || gid.y <= 3u || gid.x == 0u || gid.z == 0u || gid.x >= gx - 1u || gid.y >= gy - 1u || gid.z >= gz - 1u) {
+  if (d <= 0.0 || localY <= karstFloor + 12.0 || gid.x == 0u || gid.z == 0u || gid.x >= gx - 1u || gid.y >= gy - 1u || gid.z >= gz - 1u) {
     densityA[idx] = d;
     return;
   }
@@ -406,14 +410,17 @@ fn seedGroundColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let sy = gx;
   let sz = gx * gy;
   let colBase = gid.y * sz + gid.x;
+  let karstFloor = cols[gid.y * gx + gid.x].a.z;
+  let yStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
   var connected = true;
   for (var iy = 0u; iy < gy; iy = iy + 1u) {
     let idx = colBase + iy * sy;
+    let localY = ${LOCAL_Y_MIN.toFixed(1)} + f32(iy) * yStep;
     if (densityA[idx] > 0.0 && connected) {
       grounded[idx] = 1u;
     } else {
       grounded[idx] = 0u;
-      if (iy > 3u) { connected = false; }
+      if (localY > karstFloor + 14.0) { connected = false; }
     }
   }
 }
@@ -834,7 +841,8 @@ export class GPUClipmapTerrain {
     pass.setPipeline(this.pipeSeedGnd);
     pass.dispatchWorkgroups(wx2, wz2, 1);
     pass.setPipeline(this.pipeSprdGnd);
-    for (let it = 0; it < 16; it++) {
+    const spreadIters = ring.index === 0 ? 24 : 16;
+    for (let it = 0; it < spreadIters; it++) {
       pass.dispatchWorkgroups(wx2, wz2, 1);
     }
     pass.setPipeline(this.pipeMaskGnd);

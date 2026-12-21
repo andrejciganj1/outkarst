@@ -192,12 +192,12 @@ export function buildVolumetricWorld(scene, renderer) {
         if (collisionChunks.has(key)) continue;
 
         if (syncImmediate) {
-          const data = buildVolumetricChunkData(cx, cz, VOXEL_SIZE, CELLS_XZ, CELLS_Y);
+          const data = buildVolumetricChunkData(cx, cz, VOXEL_SIZE, CELLS_XZ, CELLS_Y, true);
           const mesh = createCollisionMeshFromData(data, collisionMat);
           collisionChunks.set(key, { cx, cz, mesh });
         } else if (!inFlightCol.has(key)) {
           inFlightCol.add(key);
-          const job = { lod: 0, cx, cz, key, voxelSize: VOXEL_SIZE, cellsXZ: CELLS_XZ, cellsYBase: CELLS_Y };
+          const job = { cx, cz, key, voxelSize: VOXEL_SIZE, cellsXZ: CELLS_XZ, cellsYBase: CELLS_Y };
           if (idleColWorkers.length > 0) {
             idleColWorkers.pop().postMessage(job);
           } else {
@@ -394,18 +394,9 @@ export function buildVolumetricWorld(scene, renderer) {
       }
       return list;
     },
-    isAllChunksReady() {
-      return true;
-    },
-    getLoadedChunkCount() {
-      return 4;
-    },
-    getLoadFraction() {
-      return 1;
-    },
     ensureChunksAround(x, z) {
       uPlayerPos.value.set(x, 0, z);
-      gpuTerrain.update(x, z, true);
+      gpuTerrain.update(x, z, false);
       updateCollisionCache(x, z, true);
     },
     update(dt, elapsed, playerPos) {
