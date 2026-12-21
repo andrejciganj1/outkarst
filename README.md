@@ -9,6 +9,7 @@ Traverse towering cliffs, labyrinthine underground wormholes, natural sky-bridge
 Once GitHub Pages is enabled for this repository:
 - **Main Game**: https://andrejciganj1.github.io/outkarst/
 - **3D Volumetric Terrain Lab**: https://andrejciganj1.github.io/outkarst/terrain-lab.html
+- **WebGPU Compute Terrain Prototype**: https://andrejciganj1.github.io/outkarst/webgpu-lab.html
 
 ## Features
 

@@ -8,6 +8,7 @@ export default defineConfig({
       input: {
         main: resolve(__dirname, 'index.html'),
         terrainLab: resolve(__dirname, 'terrain-lab.html'),
+        webgpuLab: resolve(__dirname, 'webgpu-lab.html'),
       },
     },
   },
