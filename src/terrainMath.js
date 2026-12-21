@@ -181,7 +181,8 @@ function getKarstFloor(x, z, localCeiling, proximityCalm) {
   const shallowFloor = Math.max(12.0, localCeiling - 42.0);
   const deepFloor = -155.0 * proximityCalm;
   const variedFloor = shallowFloor + (deepFloor - shallowFloor) * deepMask;
-  return 8.0 + (variedFloor - 8.0) * CFG_KARST_DEPTH;
+  const raw = 8.0 + (variedFloor - 8.0) * CFG_KARST_DEPTH;
+  return Math.max(-155.0, Math.min(localCeiling - 36.0, raw));
 }
 
 // Layer 2C: Large-Scale Smooth <-> Rugged Biome Modulation (~1.2km-3.5km scale)
@@ -318,14 +319,14 @@ export function sampleWorldDensityWithColumn(x, y, z, col, includeFineDetails = 
     d = d * (1 - openMask * 0.88) + openAirTarget * (openMask * 0.88);
   }
 
-  if (includeFineDetails && col.hasBridge && depthFrac > 0.40 && depthFrac < 0.92) {
-    const band1 = Math.exp(-Math.pow((localY - col.deckY1) / 11.5, 2));
-    const band2 = Math.exp(-Math.pow((localY - col.deckY2) / 10.5, 2));
-    const ribbon1 = Math.max(0, (col.bWeb1 - 0.82) / 0.18) * band1;
-    const ribbon2 = Math.max(0, (col.bWeb2 - 0.84) / 0.16) * band2;
-    const bridgeSolid = Math.max(ribbon1, ribbon2) * 2.1 * CFG_HIGH_BRIDGES * proximityCalm * col.basinSuppress;
-    if (bridgeSolid > 0.01) {
-      d = Math.max(d, bridgeSolid - 0.45);
+  if (includeFineDetails && col.hasBridge && depthFrac > 0.40 && depthFrac < 0.90) {
+    const band1 = Math.exp(-Math.pow((localY - col.deckY1) / 15.0, 2));
+    const band2 = Math.exp(-Math.pow((localY - col.deckY2) / 14.0, 2));
+    const ribbon1 = Math.max(0, (col.bWeb1 - 0.85) / 0.15) * band1;
+    const ribbon2 = Math.max(0, (col.bWeb2 - 0.86) / 0.14) * band2;
+    const bridgeSolid = Math.max(ribbon1, ribbon2) * 2.4 * CFG_HIGH_BRIDGES * proximityCalm * col.basinSuppress;
+    if (bridgeSolid > 0.02) {
+      d = Math.max(d, bridgeSolid - 0.35);
     }
   }
 
@@ -475,33 +476,32 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   const originX = cx * chunkSize;
   const originZ = cz * chunkSize;
 
-  // Measure tight vertical slab bounds [minFloor .. maxTop] across 5 chunk points
+  const sx = cellsXZ + 2;
+  const sz = cellsXZ + 2;
+  const colCount = sx * sz;
+  const cols = new Array(colCount);
+
+  // Precompute ALL (ix, iz) columns FIRST so [minFloor .. maxTop] is 100% exact across the entire chunk
+  // (guarantees no interior peak or deep chasm can EVER be sliced open into a paper-thin shell!)
   let minFloor = Infinity;
   let maxTop = -Infinity;
-  const samplePts = [
-    [originX, originZ],
-    [originX + chunkSize, originZ],
-    [originX, originZ + chunkSize],
-    [originX + chunkSize, originZ + chunkSize],
-    [originX + chunkSize * 0.5, originZ + chunkSize * 0.5],
-  ];
-  for (let i = 0; i < samplePts.length; i++) {
-    const sxP = samplePts[i][0];
-    const szP = samplePts[i][1];
-    const m = getMacroElevation(sxP, szP);
-    const rS = Math.hypot(sxP - SANCTUM_X, szP - SANCTUM_Z);
-    const pC = smoothstep(220, 6200, rS);
-    const ceilL = getMidScaleCeiling(sxP, szP, pC);
-    const floorL = getKarstFloor(sxP, szP, ceilL, pC);
-    if (m + floorL < minFloor) minFloor = m + floorL;
-    if (m + ceilL > maxTop) maxTop = m + ceilL;
+  for (let iz = 0; iz < sz; iz++) {
+    const wz = originZ + (iz - 1) * voxelSize;
+    const row = iz * sx;
+    for (let ix = 0; ix < sx; ix++) {
+      const wx = originX + (ix - 1) * voxelSize;
+      const col = sampleColumnContext(wx, wz);
+      cols[row + ix] = col;
+      const fY = col.macroY + col.karstFloor;
+      const tY = col.macroY + col.localCeiling;
+      if (fY < minFloor) minFloor = fY;
+      if (tY > maxTop) maxTop = tY;
+    }
   }
-  const baseMacroY = Math.floor((minFloor - 22) / voxelSize) * voxelSize;
-  const localCellsY = Math.max(cellsYBase, Math.ceil((maxTop + 34 - baseMacroY) / voxelSize));
 
-  const sx = cellsXZ + 2;
+  const baseMacroY = Math.floor((minFloor - 24) / voxelSize) * voxelSize;
+  const localCellsY = Math.max(cellsYBase, Math.ceil((maxTop + 36 - baseMacroY) / voxelSize));
   const sy = localCellsY + 2;
-  const sz = cellsXZ + 2;
   const totalVoxels = sx * sy * sz;
 
   if (_gridBuf.length < totalVoxels) {
@@ -509,8 +509,8 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     _visitedBuf = new Uint8Array(totalVoxels);
     _bfsBuf = new Int32Array(totalVoxels);
   }
-  if (_colMacroBuf.length < sx * sz) {
-    _colMacroBuf = new Float32Array(sx * sz);
+  if (_colMacroBuf.length < colCount) {
+    _colMacroBuf = new Float32Array(colCount);
   }
   const grid = _gridBuf;
   const colFloorY = _colMacroBuf;
@@ -521,10 +521,11 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   for (let iz = 0; iz < sz; iz++) {
     const wz = originZ + (iz - 1) * voxelSize;
     const zOff = iz * strideZ;
+    const row = iz * sx;
     for (let ix = 0; ix < sx; ix++) {
       const wx = originX + (ix - 1) * voxelSize;
-      const col = sampleColumnContext(wx, wz);
-      colFloorY[iz * sx + ix] = col.macroY + col.karstFloor;
+      const col = cols[row + ix];
+      colFloorY[row + ix] = col.macroY + col.karstFloor;
       for (let iy = 0; iy < sy; iy++) {
         const wy = baseMacroY + (iy - 1) * voxelSize;
         grid[zOff + iy * strideY + ix] = sampleWorldDensityWithColumn(wx, wy, wz, col, includeFineDetails);
@@ -532,7 +533,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     }
   }
 
-  // 3D Thin-Sheet / Knife-Edge Pruner
+  // 2-Pass 3D Thin-Sheet / Knife-Edge Pruner (eliminates axial AND diagonal 1-voxel paper ribbons & spikes!)
   {
     const toCarve = [];
     const isSolidAt = (ix, iy, iz) => {
@@ -546,27 +547,37 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     };
 
     const bedrockKeep = Math.max(12, voxelSize * 1.1);
-    for (let iz = 0; iz < sz; iz++) {
-      const zOff = iz * strideZ;
-      for (let iy = 1; iy < sy; iy++) {
-        const wy = baseMacroY + (iy - 1) * voxelSize;
-        const yzOff = zOff + iy * strideY;
-        for (let ix = 0; ix < sx; ix++) {
-          if (wy <= colFloorY[iz * sx + ix] + bedrockKeep) continue;
-          const idx = yzOff + ix;
-          if (grid[idx] <= 0) continue;
+    for (let pass = 0; pass < 2; pass++) {
+      toCarve.length = 0;
+      for (let iz = 0; iz < sz; iz++) {
+        const zOff = iz * strideZ;
+        const row = iz * sx;
+        for (let iy = 1; iy < sy; iy++) {
+          const wy = baseMacroY + (iy - 1) * voxelSize;
+          const yzOff = zOff + iy * strideY;
+          for (let ix = 0; ix < sx; ix++) {
+            if (wy <= colFloorY[row + ix] + bedrockKeep) continue;
+            const idx = yzOff + ix;
+            if (grid[idx] <= 0) continue;
 
-          const thinY = !isSolidAt(ix, iy - 1, iz) && !isSolidAt(ix, iy + 1, iz);
-          const thinX = !isSolidAt(ix - 1, iy, iz) && !isSolidAt(ix + 1, iy, iz);
-          const thinZ = !isSolidAt(ix, iy, iz - 1) && !isSolidAt(ix, iy, iz + 1);
-          if (thinY || thinX || thinZ) {
-            toCarve.push(idx);
+            const xm = isSolidAt(ix - 1, iy, iz) ? 1 : 0;
+            const xp = isSolidAt(ix + 1, iy, iz) ? 1 : 0;
+            const ym = isSolidAt(ix, iy - 1, iz) ? 1 : 0;
+            const yp = isSolidAt(ix, iy + 1, iz) ? 1 : 0;
+            const zm = isSolidAt(ix, iy, iz - 1) ? 1 : 0;
+            const zp = isSolidAt(ix, iy, iz + 1) ? 1 : 0;
+
+            const thinAxis = (xm === 0 && xp === 0) || (ym === 0 && yp === 0) || (zm === 0 && zp === 0);
+            const neighborCount = xm + xp + ym + yp + zm + zp;
+            if (thinAxis || neighborCount <= 2) {
+              toCarve.push(idx);
+            }
           }
         }
       }
-    }
-    for (let i = 0; i < toCarve.length; i++) {
-      grid[toCarve[i]] = -0.45;
+      for (let i = 0; i < toCarve.length; i++) {
+        grid[toCarve[i]] = -0.45;
+      }
     }
   }
 

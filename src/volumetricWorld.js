@@ -25,6 +25,8 @@ import {
   LOD3_CHUNK_SIZE,
   getMacroElevation,
   getVerticalityFactor,
+  sampleColumnContext,
+  sampleWorldDensityWithColumn,
   sampleWorldDensity,
   findTopSurfaceY,
   raymarchWorldDensity,
@@ -42,6 +44,8 @@ export {
   CHUNK_WORLD_SIZE,
   getMacroElevation,
   getVerticalityFactor,
+  sampleColumnContext,
+  sampleWorldDensityWithColumn,
   sampleWorldDensity,
   findTopSurfaceY,
   raymarchWorldDensity,
@@ -463,10 +467,16 @@ export function buildVolumetricWorld(scene) {
   for (let i = 0; i < 85; i++) {
     const cx = (rng() - 0.5) * 4600;
     const cz = -8600 + (i / 84) * 18800;
-    const macroY = getMacroElevation(cx, cz);
-    let cy = macroY + 18;
-    for (let ly = 18; ly < 110; ly += 8) {
-      if (sampleWorldDensity(cx, macroY + ly, cz) <= 0 && sampleWorldDensity(cx, macroY + ly - 5, cz) > 0) {
+    const col = sampleColumnContext(cx, cz);
+    const macroY = col.macroY;
+    let cy = macroY + col.karstFloor + 12;
+    const lyStart = col.karstFloor + 10;
+    const lyEnd = Math.min(col.localCeiling - 12, col.karstFloor + 140);
+    for (let ly = lyStart; ly < lyEnd; ly += 8) {
+      if (
+        sampleWorldDensityWithColumn(cx, macroY + ly, cz, col, false) <= 0 &&
+        sampleWorldDensityWithColumn(cx, macroY + ly - 6, cz, col, false) > 0
+      ) {
         cy = macroY + ly - 2;
         break;
       }
