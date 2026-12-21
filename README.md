@@ -13,8 +13,8 @@ Once GitHub Pages is enabled for this repository:
 
 ## Features
 
-- **20 km Unified 3D Volumetric World**: Naive Surface Nets 3D SDF terrain draped over a ~1 km-relief continental heightfield, featuring interconnected gyroid caves, wormholes, skylight shafts, natural cliff ramps, sky-bridges, and 300m–700m open basins.
-- **3-Tier Nested Volumetric LOD + Far Horizon**: Streams `5m` (LOD0), `20m` (LOD1), and `40m` (LOD2) 3D chunks out to ~3.5 km radius, seamlessly handing off to a 20 km continental horizon mesh.
+- **20 km 4-Layer Volumetric World**: Procedural 3D SDF terrain combining a multi-km continental heightfield, mid-scale massif peaks, variable karst chasm depth, and regional smooth-to-rugged biome modulation — featuring interconnected gyroid caves, wormholes, skylight shafts, natural cliff ramps, sky-bridges, and open basins.
+- **WebGPU 4-Ring GPU-Resident Clipmap**: Runs WGSL compute passes (2D column prepass, 3D SDF, thin-sheet pruner, parallel bedrock grounding, and Naive Surface Nets) directly into `StorageBufferAttribute` + `drawIndirect` (zero CPU readback), rendering real 3D volumetric terrain out to **~17.8 km diameter** (`5m / 15m / 45m / 140m` nested rings) with TSL procedural rock micro-detail and a seamless 20 km continental horizon mesh. Requires a WebGPU-capable browser (Chrome, Edge, or Safari 18+).
 - **The Arbiter**: Colossal inverted obsidian pylon crowned by a rotating Astral Prism and gyroscopic rings at 1.92 km altitude. Its peripheral awareness detects you in the open and continuously turns its searchlight beam toward you.
 - **28 Climbable Laser Sentinel Towers**: 1 km engagement range with telegraphed predictive/spread laser fire. Climb each tower's 4-sided exterior spiral ramp and disable its core.
 - **Exploration Tools & Pickups**: Low-gravity jumping (`Space` / `Shift+Space`), High-Jump Launch Pads, Speed Surge buffs (> 10 km from the Arbiter), fluorescent green subterranean crystals, flashlight, `Q`/`E` lean-peek, circular shadow minimap, and local Save/Load.
@@ -45,7 +45,10 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173/` for the game, or `http://localhost:5173/terrain-lab.html` for the interactive 3D Terrain Lab.
+Open `http://localhost:5173/` for the game, `http://localhost:5173/terrain-lab.html` for the 3D Terrain Lab, or `http://localhost:5173/webgpu-lab.html` for the WebGPU Compute Terrain Lab.
+
+To jump directly to any coordinate for debugging (with a 1m floor calibration cube), pass URL params matching the `P` screenshot HUD:
+`http://localhost:5173/?x=-263.0&y=616.4&z=9709.4&yaw=355&pitch=-16&autostart=1`
 
 ```bash
 npm run build

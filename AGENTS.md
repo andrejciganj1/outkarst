@@ -37,7 +37,12 @@ npm run preview  # Preview dist/ locally
 
 - **No `R` restart hotkey**: Intentionally omitted to prevent accidental run resets.
 - **Original IP only**: Keep all entity names and visuals original (The Arbiter / Astral Prism / Sanctum — no Tolkien/LOTR terminology).
-- **CPU/GPU bit-exact hash**: Always keep `hashU32` / `hash2` / `hash3` bit-identical between `terrainMath.js` and `gpuTerrain.js` so CPU collision and GPU visuals never diverge.
+- **Single source of truth between CPU & GPU terrain**: Always keep `hashU32` / `hash2` / `hash3`, `SPAWN_X`/`SPAWN_Z`, `SANCTUM_X`/`SANCTUM_Z`, and the Ring 0 terrain-following `5.0m` `localY` lattice (`-165 + k * 5.0` + bilinear `macroY`) strictly synchronized between `terrainMath.js` and `gpuTerrain.js` (import constants into `gpuTerrain.js` — never hardcode copies in WGSL). Any drift shifts CPU collision relative to GPU visuals and causes floating or clipping.
 - **Collision matches rendered meshes**: Do not add raw `sampleWorldDensity` collision push-out in `player.js` — pruned thin sheets and erased floating blobs still have raw density `> 0` and would create invisible mid-air walls/floors.
+- **`three@0.170.0` WebGPU/TSL gotchas**:
+  - Do not read `normalWorld` on `terrainMat` (`flatShading: true` without a `normal` vertex attribute); use `positionWorld` / `vertexColor()` instead.
+  - Avoid `scene.fogNode` referencing `positionWorld` (breaks `Sprite`/`Points` shader compile in r170); use `THREE.FogExp2`.
+  - `three/addons/tsl/display/BloomNode.js` in r170 imports `PostProcessingUtils` from `'three'` instead of `'three/webgpu'` (causes duplicate-module black screen in Vite dev unless Three.js is upgraded).
 - **Live WebGPU verification**: After any shader, material, TSL, renderer, or terrain geometry change, do not rely on `npm run build` alone — verify the live page in headless Chrome with Metal WebGPU (`--headless=new --enable-unsafe-webgpu --use-angle=metal` + CDP) to confirm zero console/WGSL errors and inspect a captured screenshot before reporting the fix.
+- **Debug URL Spawn & 1m Calibration Cube**: Use `?x=<x>&y=<y>&z=<z>&yaw=<deg>&pitch=<deg>&autostart=1` (or `?pos=x,y,z` / omit `y` for surface auto-place) to spawn directly at any bug coordinate without overwriting `localStorage` saves. When active, a magenta **1m × 1m × 1m calibration cube** is raycasted onto the CPU collision floor 4.5m ahead — if the cube floats above or sinks into the visual terrain, CPU collision and GPU terrain have diverged.
 - **GitHub Pages compatibility**: Keep `base: './'` in `vite.config.js` and relative links (`./index.html`) so both root and `/<repo>/` subpath hosting work cleanly.
