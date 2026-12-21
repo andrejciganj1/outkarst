@@ -2,8 +2,8 @@
 
 export const WORLD_HALF_X = 6800;
 export const WORLD_HALF_Z = 11200;
-export const SPAWN_X = 0;
-export const SPAWN_Z = 10500;
+export const SPAWN_X = -40;
+export const SPAWN_Z = 10460;
 export const SANCTUM_X = 0;
 export const SANCTUM_Z = -9500; // 20.0 km expedition!
 export const SANCTUM_WIN_RADIUS = 34;

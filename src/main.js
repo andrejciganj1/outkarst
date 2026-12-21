@@ -937,14 +937,14 @@ function animate() {
     watcher.update(dt * 0.5, elapsed, player, {});
     audio.update(dt, watcher, false);
 
-    // Subtle slow cinematic camera pan on the Title screen looking across the 20km continent toward the Eye
+    // Subtle slow cinematic camera pan on the Title screen looking across the 20km continent toward the Arbiter
     if (gameState === 'TITLE') {
       camera.position.set(
-        Math.sin(elapsed * 0.08) * 32,
+        player.position.x + Math.sin(elapsed * 0.08) * 18,
         player.position.y + 8.5,
         player.position.z + 8
       );
-      camera.lookAt(0, 1250, -9500);
+      camera.lookAt(0, 1150, -9500);
     }
   }
 
