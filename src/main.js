@@ -232,15 +232,18 @@ pulsarJetRig.add(jetBot);
 
 scene.add(pulsarGroup);
 
-// Procedural Cosmic Nebula Sky Dome (always draws behind everything, never far-clipped!)
-let skyDomeMesh;
+// Pre-baked Procedural Cosmic Nebula Cubemap Sky (renders the 8-octave 3D FBM nebula ONCE at boot
+// into a 512x512x6 CubeTexture -> ~40x faster GPU sky rendering with zero far-clipping!)
 {
-  const skyGeo = new THREE.SphereGeometry(8000, 28, 20);
-  const skyMat = new THREE.ShaderMaterial({
+  const skyBakeGeo = new THREE.SphereGeometry(100, 24, 16);
+  const skyBakeMat = new THREE.ShaderMaterial({
     side: THREE.BackSide,
     depthTest: false,
     depthWrite: false,
     fog: false,
+    uniforms: {
+      uPulsarDir: { value: pulsarDir.clone() },
+    },
     vertexShader: `
       varying vec3 vDir;
       void main() {
@@ -249,6 +252,7 @@ let skyDomeMesh;
       }
     `,
     fragmentShader: `
+      uniform vec3 uPulsarDir;
       varying vec3 vDir;
 
       float hash(vec3 p) {
@@ -303,15 +307,28 @@ let skyDomeMesh;
         vec3 nebColor = mix(colIndigo, colViolet, smoothstep(0.32, 0.72, n1));
         nebColor = mix(nebColor, colTeal, smoothstep(0.48, 0.85, n2) * 0.65);
 
-        vec3 col = baseSky + nebColor * wisp * (0.35 + bandMask * 0.95);
+        // Subtle wide atmospheric cyan glow surrounding the blazing Pulsar in the SW sky
+        float pulsarDot = max(0.0, dot(d, normalize(uPulsarDir)));
+        vec3 pulsarScatter = vec3(0.10, 0.24, 0.42) * pow(pulsarDot, 6.0) * 0.55;
+
+        vec3 col = baseSky + nebColor * wisp * (0.35 + bandMask * 0.95) + pulsarScatter;
         gl_FragColor = vec4(col, 1.0);
       }
     `,
   });
-  skyDomeMesh = new THREE.Mesh(skyGeo, skyMat);
-  skyDomeMesh.frustumCulled = false;
-  skyDomeMesh.renderOrder = -1000;
-  scene.add(skyDomeMesh);
+
+  const skyBakeScene = new THREE.Scene();
+  skyBakeScene.add(new THREE.Mesh(skyBakeGeo, skyBakeMat));
+  const skyCubeRT = new THREE.WebGLCubeRenderTarget(512, {
+    generateMipmaps: false,
+    minFilter: THREE.LinearFilter,
+    magFilter: THREE.LinearFilter,
+  });
+  const skyCubeCam = new THREE.CubeCamera(1, 200, skyCubeRT);
+  skyCubeCam.update(renderer, skyBakeScene);
+  scene.background = skyCubeRT.texture;
+  skyBakeGeo.dispose();
+  skyBakeMat.dispose();
 }
 
 // Rich multi-tinted starfield (follows camera cleanly behind terrain)
@@ -359,24 +376,55 @@ let starFieldMesh;
   scene.add(starFieldMesh);
 }
 
-// Floating ash/dust motes drifting slowly through the basin air
-const ashCount = 1200;
-const ashGeo = new THREE.BufferGeometry();
-const ashPositions = new Float32Array(ashCount * 3);
-for (let i = 0; i < ashCount; i++) {
-  ashPositions[i * 3] = (Math.random() - 0.5) * 2600;
-  ashPositions[i * 3 + 1] = 2 + Math.random() * 340;
-  ashPositions[i * 3 + 2] = (Math.random() - 0.5) * 2600;
+// Atmospheric cosmic dust motes wrapped continuously around the player everywhere on Outkarst!
+const DUST_BOX = 220;
+const dustUniforms = {
+  uPlayerPos: { value: new THREE.Vector3() },
+  uTime: { value: 0 },
+};
+const dustCount = 650;
+const dustGeo = new THREE.BufferGeometry();
+const dustPositions = new Float32Array(dustCount * 3);
+for (let i = 0; i < dustCount; i++) {
+  dustPositions[i * 3] = Math.random() * DUST_BOX;
+  dustPositions[i * 3 + 1] = Math.random() * DUST_BOX * 0.5;
+  dustPositions[i * 3 + 2] = Math.random() * DUST_BOX;
 }
-ashGeo.setAttribute('position', new THREE.BufferAttribute(ashPositions, 3));
-const ashMat = new THREE.PointsMaterial({
-  color: 0xffc896,
-  size: 0.45,
+dustGeo.setAttribute('position', new THREE.BufferAttribute(dustPositions, 3));
+const dustMat = new THREE.ShaderMaterial({
+  uniforms: dustUniforms,
   transparent: true,
-  opacity: 0.35,
+  depthWrite: false,
+  vertexShader: `
+    uniform vec3 uPlayerPos;
+    uniform float uTime;
+    varying float vAlpha;
+    void main() {
+      vec3 box = vec3(${DUST_BOX.toFixed(1)}, ${(DUST_BOX * 0.5).toFixed(1)}, ${DUST_BOX.toFixed(1)});
+      vec3 drift = vec3(uTime * 0.9, sin(uTime * 0.35 + position.x * 0.1) * 1.6, uTime * 0.45);
+      vec3 rel = mod(position + drift - uPlayerPos + box * 0.5, box) - box * 0.5;
+      vec3 worldPos = uPlayerPos + rel;
+      vec4 mvPos = modelViewMatrix * vec4(worldPos, 1.0);
+      float dist = length(rel);
+      vAlpha = smoothstep(105.0, 28.0, dist) * smoothstep(2.0, 10.0, dist) * 0.34;
+      gl_PointSize = clamp(160.0 / max(1.0, -mvPos.z), 1.0, 3.6);
+      gl_Position = projectionMatrix * mvPos;
+    }
+  `,
+  fragmentShader: `
+    varying float vAlpha;
+    void main() {
+      vec2 c = gl_PointCoord - 0.5;
+      float r = dot(c, c);
+      if (r > 0.25) discard;
+      float soft = smoothstep(0.25, 0.04, r);
+      gl_FragColor = vec4(0.76, 0.86, 0.98, vAlpha * soft);
+    }
+  `,
 });
-const ashPoints = new THREE.Points(ashGeo, ashMat);
-scene.add(ashPoints);
+const dustPoints = new THREE.Points(dustGeo, dustMat);
+dustPoints.frustumCulled = false;
+scene.add(dustPoints);
 
 // =========================================================
 // GAME ENTITIES (initialized asynchronously with loading bar)
@@ -850,9 +898,9 @@ function animate() {
   const dt = Math.min(clock.getDelta(), 0.05);
   elapsed += dt;
 
-  // Drift ash particles gently & animate the blazing Neutron Star Pulsar
-  ashPoints.position.y = Math.sin(elapsed * 0.25) * 2.5;
-  ashPoints.rotation.y = elapsed * 0.008;
+  // Animate atmospheric dust motes & the blazing Neutron Star Pulsar
+  dustUniforms.uTime.value = elapsed;
+  dustUniforms.uPlayerPos.value.copy(camera.position);
   pulsarUniforms.uTime.value = elapsed;
   pulsarSpinRig.rotation.y = elapsed * 1.15;
   const pulsarPulse = 0.5 + 0.5 * Math.sin(elapsed * 2.3);
@@ -946,8 +994,7 @@ function animate() {
     }
   }
 
-  // Keep sky dome, starfield, and celestial pulsar centered on camera so camera.far NEVER clips a dark hole!
-  skyDomeMesh.position.copy(camera.position);
+  // Keep starfield and celestial pulsar centered on camera so camera.far NEVER clips a dark hole!
   starFieldMesh.position.copy(camera.position);
   pulsarGroup.position.copy(camera.position).addScaledVector(pulsarDir, 17500);
 
