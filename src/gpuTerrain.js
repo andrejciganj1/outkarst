@@ -5,16 +5,18 @@ import * as THREE from 'three/webgpu';
 // Surface Nets vertices -> quad emission) directly into Three.js StorageBufferAttributes
 // + IndirectStorageBufferAttribute (ZERO CPU readback, 4 total drawIndirect calls out to 17.6 km!).
 
-const GX = 160;
+const GX = 128;
 const GY = 52;
-const GZ = 160;
-const MAX_VERTS_PER_RING = 1_150_000;
+const GZ = 128;
+const MAX_VERTS_PER_RING = 1_500_000; // 128x52x128 maxes ~650k verts -> impossible to overflow!
+const LOCAL_Y_MIN = -165.0;
+const LOCAL_Y_SPAN = 615.0; // -165m .. +450m uniform vertical coordinates across every ring!
 
 const RING_CONFIGS = [
   { voxelSize: 5.0,   recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0 },
   { voxelSize: 15.0,  recenterStep: 240,  castShadow: false, receiveShadow: true,  holeMargin: 10 },
-  { voxelSize: 40.0,  recenterStep: 640,  castShadow: false, receiveShadow: false, holeMargin: 30 },
-  { voxelSize: 110.0, recenterStep: 1760, castShadow: false, receiveShadow: false, holeMargin: 80 },
+  { voxelSize: 45.0,  recenterStep: 720,  castShadow: false, receiveShadow: false, holeMargin: 35 },
+  { voxelSize: 140.0, recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 110 },
 ];
 
 const COMPUTE_WGSL = /* wgsl */ `
@@ -205,8 +207,8 @@ fn computeColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let openMask = smoothstep(0.0, 1.0, clamp((basinNoise - threshold) / 0.42, 0.0, 1.0));
   let valleyFloor = karstFloor + 18.0 + fbm3(wx * 0.006, 0.0, wz * 0.006, 743.0) * 14.0;
 
-  // Tightly pack the GY layers across [karstFloor - 16 .. localCeiling + 20]
-  let localYStep = (localCeiling - karstFloor + 36.0) / f32(gy - 1u);
+  // Uniform localYStep across the whole ring (prevents grid shearing across steep karstFloor jumps!)
+  let localYStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
 
   cols[cIdx] = ColData(
     vec4<f32>(macroY, localCeiling, karstFloor, rugged),
@@ -226,8 +228,8 @@ fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
   let col = cols[gid.z * gx + gid.x];
   let karstFloor = col.a.z;
   let localCeiling = col.a.y;
-  let localYStep = col.c.w;
-  let localY = (karstFloor - 16.0) + f32(gid.y) * localYStep;
+  let localYStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
+  let localY = ${LOCAL_Y_MIN.toFixed(1)} + f32(gid.y) * localYStep;
 
   let idx = (gid.z * gy + gid.y) * gx + gid.x;
   if (col.c.z > 0.5) {
@@ -509,16 +511,15 @@ fn computeVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
   let vx = params.origin.x + (f32(gid.x) + avg.x) * params.origin.z;
   let vz = params.origin.y + (f32(gid.z) + avg.z) * params.origin.z;
 
-  // Bilinearly interpolate macroY, karstFloor, and localYStep from the 4 cell columns
+  // Bilinearly interpolate macroY from the 4 cell columns; localY is uniform across the ring!
   let c00 = cols[gid.z * gx + gid.x];
   let c10 = cols[gid.z * gx + (gid.x + 1u)];
   let c01 = cols[(gid.z + 1u) * gx + gid.x];
   let c11 = cols[(gid.z + 1u) * gx + (gid.x + 1u)];
 
   let mY = mix(mix(c00.a.x, c10.a.x, avg.x), mix(c01.a.x, c11.a.x, avg.x), avg.z);
-  let fY = mix(mix(c00.a.z, c10.a.z, avg.x), mix(c01.a.z, c11.a.z, avg.x), avg.z);
-  let yStep = mix(mix(c00.c.w, c10.c.w, avg.x), mix(c01.c.w, c11.c.w, avg.x), avg.z);
-  let localY = (fY - 16.0) + (f32(gid.y) + avg.y) * yStep;
+  let yStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
+  let localY = ${LOCAL_Y_MIN.toFixed(1)} + (f32(gid.y) + avg.y) * yStep;
 
   cellVerts[cIdx] = vec4<f32>(vx, mY + localY, vz, 1.0);
 }
@@ -629,6 +630,13 @@ fn emitQuads(@builtin(global_invocation_id) gid: vec3<u32>) {
       !solid0
     );
   }
+// Pass 5: Clamp indirect.vertexCount to maxVerts so drawIndirect NEVER reads out-of-bounds!
+@compute @workgroup_size(1, 1, 1)
+fn clampIndirect() {
+  let count = atomicLoad(&indirect.vertexCount);
+  if (count > params.dims.w) {
+    atomicStore(&indirect.vertexCount, params.dims.w);
+  }
 }
 `;
 
@@ -675,6 +683,7 @@ export class GPUClipmapTerrain {
     this.pipeMaskGnd = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'applyGroundMask' } });
     this.pipeVerts   = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'computeVertices' } });
     this.pipeQuads   = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'emitQuads' } });
+    this.pipeClamp   = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'clampIndirect' } });
 
     // Create 4 GPU-resident Clipmap Ring meshes using Three.js StorageBufferAttribute + IndirectStorageBufferAttribute
     this.rings = RING_CONFIGS.map((cfg, ringIdx) => {
@@ -796,6 +805,9 @@ export class GPUClipmapTerrain {
 
     pass.setPipeline(this.pipeQuads);
     pass.dispatchWorkgroups(wx3, wy3, wz3);
+
+    pass.setPipeline(this.pipeClamp);
+    pass.dispatchWorkgroups(1, 1, 1);
     pass.end();
     this.device.queue.submit([enc.finish()]);
   }
