@@ -47,9 +47,9 @@ export class LaserTowerManager {
     this.scene = scene;
     this.world = world;
     this.towers = [];
-    this.raycaster = new THREE.Raycaster();
     this._tmpDir = new THREE.Vector3();
     this._tmpTarget = new THREE.Vector3();
+    this._losTick = 0;
 
     this.nearbyDisableTower = null; // Tower the player is currently standing on top of to disable
     this.activeChargeLevel = 0;     // Highest charge level 0..1 among towers targeting player
@@ -367,6 +367,7 @@ export class LaserTowerManager {
   }
 
   update(dt, elapsed, player, callbacks) {
+    this._losTick++;
     this.nearbyDisableTower = null;
     this.activeChargeLevel = 0;
     const playerVis = player.getVisibilityPoint();
@@ -399,7 +400,8 @@ export class LaserTowerManager {
       if (t.state === 'IDLE') {
         t.beamMesh.visible = false;
         t.impactMesh.visible = false;
-        if (horizDist <= TOWER_RANGE && !onTowerRamp) {
+        // Stagger IDLE LOS raymarches across 4 frames (~66ms latency, 4x less CPU cost near multiple towers)
+        if (horizDist <= TOWER_RANGE && !onTowerRamp && ((this._losTick + i) & 3) === 0) {
           if (this._hasLineOfSight(t.emitterPos, playerVis)) {
             t.state = 'CHARGING';
             t.timer = 0;

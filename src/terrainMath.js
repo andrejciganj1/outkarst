@@ -14,19 +14,36 @@ export const CELLS_Y = 44;
 export const VOXEL_SIZE = 5.0;
 export const CHUNK_WORLD_SIZE = CELLS_XZ * VOXEL_SIZE; // 110m
 
-// Tuned 4-layer 3D volumetric parameters (from WebGPU Compute Terrain Lab)
-const SEED = 42;
-const CFG_WORMHOLES = 0.36;
-const CFG_STRATA = 0.22;
-const CFG_GYROID = 0.92;
-const CFG_CAVE_SCALE = 1.60;
-const CFG_TERRACE = 0.45;
-const CFG_OPEN_BASINS = 0.65;
-const CFG_HIGH_BRIDGES = 0.80;
-const CFG_MID_RELIEF = 1.50;   // Layer 2A: Mid-scale massif peaks (top)
-const CFG_KARST_DEPTH = 1.40;  // Layer 2B: Variable karst carving depth (floor)
-const CFG_RUGGED_VAR = 1.50;   // Layer 2C: Large-scale smooth <-> rugged zones
-const CFG_VERT_MULT = 1.20;    // Verticality multiplier
+// Tuned 4-layer 3D volumetric parameters — single source of truth shared by CPU (terrainMath.js) & GPU (gpuTerrain.js)!
+export const TERRAIN_CFG = {
+  SEED: 42,
+  LOCAL_Y_MIN: -165.0,
+  LOCAL_Y_SPAN: 615.0,
+  WORMHOLES: 0.36,
+  STRATA: 0.22,
+  GYROID: 0.92,
+  CAVE_SCALE: 1.60,
+  TERRACE: 0.45,
+  OPEN_BASINS: 0.65,
+  HIGH_BRIDGES: 0.80,
+  MID_RELIEF: 1.50,   // Layer 2A: Mid-scale massif peaks (top)
+  KARST_DEPTH: 1.40,  // Layer 2B: Variable karst carving depth (floor)
+  RUGGED_VAR: 1.50,   // Layer 2C: Large-scale smooth <-> rugged zones
+  VERT_MULT: 1.20,    // Verticality multiplier
+};
+
+const SEED = TERRAIN_CFG.SEED;
+const CFG_WORMHOLES = TERRAIN_CFG.WORMHOLES;
+const CFG_STRATA = TERRAIN_CFG.STRATA;
+const CFG_GYROID = TERRAIN_CFG.GYROID;
+const CFG_CAVE_SCALE = TERRAIN_CFG.CAVE_SCALE;
+const CFG_TERRACE = TERRAIN_CFG.TERRACE;
+const CFG_OPEN_BASINS = TERRAIN_CFG.OPEN_BASINS;
+const CFG_HIGH_BRIDGES = TERRAIN_CFG.HIGH_BRIDGES;
+const CFG_MID_RELIEF = TERRAIN_CFG.MID_RELIEF;
+const CFG_KARST_DEPTH = TERRAIN_CFG.KARST_DEPTH;
+const CFG_RUGGED_VAR = TERRAIN_CFG.RUGGED_VAR;
+const CFG_VERT_MULT = TERRAIN_CFG.VERT_MULT;
 
 // 100% bit-exact 32-bit integer hash (identical between CPU JS and GPU WGSL f32!)
 function hashU32(h) {
@@ -437,24 +454,6 @@ const CORNER_OFFSETS = [
   [0, 0, 1], [1, 0, 1], [0, 1, 1], [1, 1, 1],
 ];
 
-function srgbToLin(c) {
-  return c <= 0.04045 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
-}
-function hexToLinRGB(hex) {
-  return [
-    srgbToLin(((hex >> 16) & 255) / 255),
-    srgbToLin(((hex >> 8) & 255) / 255),
-    srgbToLin((hex & 255) / 255),
-  ];
-}
-
-const C_FLOOR = hexToLinRGB(0x69707d);
-const C_WALL  = hexToLinRGB(0x3a3f4c);
-const C_UNDER = hexToLinRGB(0x1e222e);
-const C_WARM  = hexToLinRGB(0x8a5b42);
-const C_DEEP  = hexToLinRGB(0x212d38);
-const C_ASH   = hexToLinRGB(0x262832);
-
 let _gridBuf = new Float32Array(0);
 let _colMacroBuf = new Float32Array(0);
 let _visitedBuf = new Uint8Array(0);
@@ -462,7 +461,8 @@ let _bfsBuf = new Int32Array(0);
 let _vertIdxBuf = new Int32Array(0);
 const _cornerVals = new Float32Array(8);
 
-export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ = CELLS_XZ, cellsYBase = CELLS_Y, collisionOnly = false) {
+// Builds an invisible LOD0 CPU collision proxy chunk aligned 1:1 to GPU Ring 0's terrain-following 5m localY lattice!
+export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ = CELLS_XZ, cellsYBase = CELLS_Y) {
   const chunkSize = cellsXZ * voxelSize;
   const originX = cx * chunkSize;
   const originZ = cz * chunkSize;
@@ -482,17 +482,14 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
       const wx = originX + (ix - 1) * voxelSize;
       const col = sampleColumnContext(wx, wz);
       cols[row + ix] = col;
-      const fY = collisionOnly ? col.karstFloor : col.macroY + col.karstFloor;
-      const tY = collisionOnly ? col.localCeiling : col.macroY + col.localCeiling;
-      if (fY < minFloor) minFloor = fY;
-      if (tY > maxTop) maxTop = tY;
+      if (col.karstFloor < minFloor) minFloor = col.karstFloor;
+      if (col.localCeiling > maxTop) maxTop = col.localCeiling;
     }
   }
 
-  // When collisionOnly (main WebGPU game), align localY to GPU Ring 0's exact (-165 + k * 5.0) terrain-following lattice!
-  const baseMacroY = collisionOnly
-    ? -165.0 + Math.floor((minFloor - 20.0 + 165.0) / voxelSize) * voxelSize
-    : Math.floor((minFloor - 24) / voxelSize) * voxelSize;
+  // Align localY to GPU Ring 0's exact (LOCAL_Y_MIN + k * 5.0) terrain-following lattice!
+  const yMin = TERRAIN_CFG.LOCAL_Y_MIN;
+  const baseMacroY = yMin + Math.floor((minFloor - 20.0 - yMin) / voxelSize) * voxelSize;
   const localCellsY = Math.max(cellsYBase, Math.ceil((maxTop + 36 - baseMacroY) / voxelSize));
   const sy = localCellsY + 2;
   const totalVoxels = sx * sy * sz;
@@ -518,10 +515,9 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     for (let ix = 0; ix < sx; ix++) {
       const wx = originX + (ix - 1) * voxelSize;
       const col = cols[row + ix];
-      colFloorY[row + ix] = collisionOnly ? col.karstFloor : col.macroY + col.karstFloor;
-      const yOffset = collisionOnly ? col.macroY : 0;
+      colFloorY[row + ix] = col.karstFloor;
       for (let iy = 0; iy < sy; iy++) {
-        const wy = yOffset + baseMacroY + (iy - 1) * voxelSize;
+        const wy = col.macroY + baseMacroY + (iy - 1) * voxelSize;
         grid[zOff + iy * strideY + ix] = sampleWorldDensityWithColumn(wx, wy, wz, col, includeFineDetails);
       }
     }
@@ -537,7 +533,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
       const wx = originX + (ix - 1) * voxelSize;
       const wz = originZ + (iz - 1) * voxelSize;
       const nCol = sampleColumnContext(wx, wz);
-      const wy = (collisionOnly ? nCol.macroY : 0) + baseMacroY + (iy - 1) * voxelSize;
+      const wy = nCol.macroY + baseMacroY + (iy - 1) * voxelSize;
       return sampleWorldDensityWithColumn(wx, wy, wz, nCol, includeFineDetails) > 0;
     };
 
@@ -759,16 +755,13 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
           const ax = sumX * invC;
           const ay = sumY * invC;
           const az = sumZ * invC;
-          let wy = baseMacroY + (iy - 1 + ay) * voxelSize;
-          if (collisionOnly) {
-            const m00 = cols[iz * sx + ix].macroY;
-            const m10 = cols[iz * sx + (ix + 1)].macroY;
-            const m01 = cols[(iz + 1) * sx + ix].macroY;
-            const m11 = cols[(iz + 1) * sx + (ix + 1)].macroY;
-            const m0 = m00 + (m10 - m00) * ax;
-            const m1 = m01 + (m11 - m01) * ax;
-            wy += m0 + (m1 - m0) * az;
-          }
+          const m00 = cols[iz * sx + ix].macroY;
+          const m10 = cols[iz * sx + (ix + 1)].macroY;
+          const m01 = cols[(iz + 1) * sx + ix].macroY;
+          const m11 = cols[(iz + 1) * sx + (ix + 1)].macroY;
+          const m0 = m00 + (m10 - m00) * ax;
+          const m1 = m01 + (m11 - m01) * ax;
+          const wy = m0 + (m1 - m0) * az + baseMacroY + (iy - 1 + ay) * voxelSize;
           vertIndex[cyzOff + ix] = verts.length / 3;
           verts.push(
             originX + (ix - 1 + ax) * voxelSize,
@@ -783,52 +776,13 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   if (verts.length === 0) return null;
 
   const positions = [];
-  const colors = collisionOnly ? null : [];
 
   const emitTri = (i0, i1, i2) => {
-    const ax = verts[i0 * 3], ay = verts[i0 * 3 + 1], az = verts[i0 * 3 + 2];
-    const bx = verts[i1 * 3], by = verts[i1 * 3 + 1], bz = verts[i1 * 3 + 2];
-    const cxP = verts[i2 * 3], cyP = verts[i2 * 3 + 1], czP = verts[i2 * 3 + 2];
-
-    positions.push(ax, ay, az, bx, by, bz, cxP, cyP, czP);
-    if (collisionOnly) return;
-
-    const e1x = bx - ax, e1y = by - ay, e1z = bz - az;
-    const e2x = cxP - ax, e2y = cyP - ay, e2z = czP - az;
-    const nx = e1y * e2z - e1z * e2y;
-    const ny = e1z * e2x - e1x * e2z;
-    const nz = e1x * e2y - e1y * e2x;
-    const len = Math.hypot(nx, ny, nz) || 1;
-    const nY = ny / len;
-
-    const avgY = (ay + by + cyP) / 3;
-    const avgZ = (az + bz + czP) / 3;
-    const yNorm = Math.max(0, Math.min(1, avgY / 950));
-    const strata = 0.88 + 0.14 * Math.sin(avgY * 0.18);
-
-    let r, g, b;
-    if (nY > 0.55) {
-      const f = Math.min(1, yNorm * 1.1 + 0.3);
-      r = C_DEEP[0] + (C_FLOOR[0] - C_DEEP[0]) * f;
-      g = C_DEEP[1] + (C_FLOOR[1] - C_DEEP[1]) * f;
-      b = C_DEEP[2] + (C_FLOOR[2] - C_DEEP[2]) * f;
-      if (avgZ > 1500 && avgZ < 6800) {
-        r += (C_WARM[0] - r) * 0.52; g += (C_WARM[1] - g) * 0.52; b += (C_WARM[2] - b) * 0.52;
-      } else if (avgZ < -4000) {
-        r += (C_ASH[0] - r) * 0.55; g += (C_ASH[1] - g) * 0.55; b += (C_ASH[2] - b) * 0.55;
-      }
-    } else if (nY < -0.35) {
-      r = C_UNDER[0]; g = C_UNDER[1]; b = C_UNDER[2];
-    } else {
-      r = (C_DEEP[0] + (C_WALL[0] - C_DEEP[0]) * yNorm) * strata;
-      g = (C_DEEP[1] + (C_WALL[1] - C_DEEP[1]) * yNorm) * strata;
-      b = (C_DEEP[2] + (C_WALL[2] - C_DEEP[2]) * yNorm) * strata;
-      if (avgZ > 1500 && avgZ < 6800) {
-        r += (C_WARM[0] - r) * 0.35; g += (C_WARM[1] - g) * 0.35; b += (C_WARM[2] - b) * 0.35;
-      }
-    }
-
-    colors.push(r, g, b, r, g, b, r, g, b);
+    positions.push(
+      verts[i0 * 3], verts[i0 * 3 + 1], verts[i0 * 3 + 2],
+      verts[i1 * 3], verts[i1 * 3 + 1], verts[i1 * 3 + 2],
+      verts[i2 * 3], verts[i2 * 3 + 1], verts[i2 * 3 + 2]
+    );
   };
 
   const emitQuad = (a, b, c, d, flip) => {
@@ -882,6 +836,5 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   if (positions.length === 0) return null;
   return {
     positions: new Float32Array(positions),
-    colors: collisionOnly ? null : new Float32Array(colors),
   };
 }

@@ -2,7 +2,7 @@ import { buildVolumetricChunkData } from './terrainMath.js';
 
 self.onmessage = (e) => {
   const { cx, cz, key, voxelSize, cellsXZ, cellsYBase } = e.data;
-  const data = buildVolumetricChunkData(cx, cz, voxelSize, cellsXZ, cellsYBase, true);
+  const data = buildVolumetricChunkData(cx, cz, voxelSize, cellsXZ, cellsYBase);
   if (data) {
     self.postMessage(
       { cx, cz, key, positions: data.positions },

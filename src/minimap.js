@@ -27,8 +27,6 @@ export class ShadowMinimap {
     this._bakeShadowTerrain(mapFeatures);
   }
 
-  resetTrail() {}
-
   _worldToBakedX(wx) {
     return ((wx + MAP_WORLD_X * 0.5) / MAP_WORLD_X) * BAKED_RES;
   }
@@ -140,9 +138,6 @@ export class ShadowMinimap {
       }
     }
     ctx.putImageData(img, 0, 0);
-
-    const sx = BAKED_RES / MAP_WORLD_X;
-    const sz = BAKED_RES / MAP_WORLD_Z;
 
     // 2. Speed Surge buff markers (luminous gold dots in the > 10km frontier)
     if (features.buffs) {

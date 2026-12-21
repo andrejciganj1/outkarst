@@ -28,10 +28,8 @@ import {
   VOXEL_SIZE,
   CHUNK_WORLD_SIZE,
   getMacroElevation,
-  getVerticalityFactor,
   sampleColumnContext,
   sampleWorldDensityWithColumn,
-  sampleWorldDensity,
   findTopSurfaceY,
   raymarchWorldDensity,
   estimateApproxSurfaceY,
@@ -42,13 +40,7 @@ export {
   WORLD_HALF_X,
   WORLD_HALF_Z,
   SANCTUM_WIN_RADIUS,
-  CELLS_XZ,
-  CELLS_Y,
-  VOXEL_SIZE,
-  CHUNK_WORLD_SIZE,
   getMacroElevation,
-  getVerticalityFactor,
-  sampleWorldDensity,
   findTopSurfaceY,
   raymarchWorldDensity,
 };
@@ -221,7 +213,7 @@ export function buildVolumetricWorld(scene, renderer) {
         if (collisionChunks.has(key)) continue;
 
         if (syncImmediate) {
-          const data = buildVolumetricChunkData(cx, cz, VOXEL_SIZE, CELLS_XZ, CELLS_Y, true);
+          const data = buildVolumetricChunkData(cx, cz, VOXEL_SIZE, CELLS_XZ, CELLS_Y);
           const mesh = createCollisionMeshFromData(data, collisionMat);
           collisionChunks.set(key, { cx, cz, mesh });
         } else if (!inFlightCol.has(key)) {
@@ -315,7 +307,7 @@ export function buildVolumetricWorld(scene, renderer) {
     _instDummy.scale.set(1, 1, 1);
     _instDummy.updateMatrix();
     buffInstMesh.setMatrixAt(i, _instDummy.matrix);
-    speedBuffs.push({ index: i, x: bx, baseY: by + 2.2, z: bz, cooldown: 0, phase: rng() * Math.PI * 2 });
+    speedBuffs.push({ index: i, x: bx, baseY: by + 2.2, z: bz, cooldown: 0, hiddenOnGpu: false, phase: rng() * Math.PI * 2 });
     mapFeatures.buffs.push({ x: bx, z: bz });
   }
   buffInstMesh.instanceMatrix.needsUpdate = true;
@@ -506,16 +498,20 @@ export function buildVolumetricWorld(scene, renderer) {
           const b = speedBuffs[i];
           if (b.cooldown > 0) {
             b.cooldown = Math.max(0, b.cooldown - dt);
-            _instDummy.position.set(b.x, b.baseY, b.z);
-            _instDummy.scale.set(0, 0, 0);
-            _instDummy.updateMatrix();
-            buffInstMesh.setMatrixAt(b.index, _instDummy.matrix);
-            buffsDirty = true;
+            if (!b.hiddenOnGpu) {
+              _instDummy.position.set(b.x, b.baseY, b.z);
+              _instDummy.scale.set(0, 0, 0);
+              _instDummy.updateMatrix();
+              buffInstMesh.setMatrixAt(b.index, _instDummy.matrix);
+              b.hiddenOnGpu = true;
+              buffsDirty = true;
+            }
             continue;
           }
           const dx = px - b.x;
           const dz = pz - b.z;
-          if (dx * dx + dz * dz < buffMaxD2) {
+          if (dx * dx + dz * dz < buffMaxD2 || b.hiddenOnGpu) {
+            b.hiddenOnGpu = false;
             _instDummy.position.set(b.x, b.baseY + Math.sin(elapsed * 3.1 + b.phase) * 0.45, b.z);
             _instDummy.rotation.set(0, elapsed * 2.2 + b.phase, 0);
             _instDummy.scale.set(1, 1, 1);

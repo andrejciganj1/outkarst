@@ -1,17 +1,19 @@
 import * as THREE from 'three/webgpu';
-import { SPAWN_X, SPAWN_Z, SANCTUM_X, SANCTUM_Z } from './terrainMath.js';
+import { SPAWN_X, SPAWN_Z, SANCTUM_X, SANCTUM_Z, TERRAIN_CFG } from './terrainMath.js';
 
 // 4-Ring Nested GPU-Resident Clipmap 3D Volumetric Terrain Engine
-// Runs 5 WGSL Compute Passes (2D column prepass -> 3D SDF -> GPU thin-sheet pruner ->
-// Surface Nets vertices -> quad emission) directly into Three.js StorageBufferAttributes
-// + IndirectStorageBufferAttribute (ZERO CPU readback, 4 total drawIndirect calls out to 17.6 km!).
+// Runs WGSL Compute Passes (2D column prepass -> 3D SDF -> 2-pass thin-sheet pruner ->
+// parallel bedrock grounding -> Surface Nets vertices -> quad emission -> clampIndirect)
+// directly into Three.js StorageBufferAttributes + IndirectStorageBufferAttribute
+// (ZERO CPU readback, 4 total drawIndirect calls out to ~17.8 km!).
 
 const GX = 128;
 const MAX_GY = 124; // Ring 0 uses gy=124 -> 615 / 123 = 5.0m exact isotropic voxels matching CPU collision!
 const GZ = 128;
 const MAX_VERTS_PER_RING = 2_000_000;
-const LOCAL_Y_MIN = -165.0;
-const LOCAL_Y_SPAN = 615.0; // -165m .. +450m uniform vertical coordinates across every ring!
+const LOCAL_Y_MIN = TERRAIN_CFG.LOCAL_Y_MIN;
+const LOCAL_Y_SPAN = TERRAIN_CFG.LOCAL_Y_SPAN;
+const TERRACE_POW = (1.0 - TERRAIN_CFG.TERRACE * 0.55).toFixed(4);
 
 const RING_CONFIGS = [
   { voxelSize: 5.0,   gy: 124, recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0 },
@@ -182,44 +184,44 @@ fn computeColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   let tVert = smoothstep(550.0, 8800.0, rSanctum);
-  let vert = (0.24 + tVert * 1.08) * 1.20;
+  let vert = (0.24 + tVert * 1.08) * ${TERRAIN_CFG.VERT_MULT.toFixed(2)};
   let proximityCalm = smoothstep(220.0, 6200.0, rSanctum);
 
-  // Layer 2A: Mid-Scale Massif Peaks (Top, CFG_MID_RELIEF = 1.50)
+  // Layer 2A: Mid-Scale Massif Peaks (Top)
   let ridge1 = 1.0 - abs(fbm2(wx * 0.00085 + 7.1, wz * 0.00085 - 4.3, 3));
   let massif = pow(clamp(ridge1, 0.0, 1.0), 1.85);
   let crag = pow(clamp(fbm2(wx * 0.0021 - 2.4, wz * 0.0021 + 8.9, 2) * 0.5 + 0.5, 0.0, 1.0), 1.45);
   let pocket = smoothstep(-0.45, 0.55, fbm2(wx * 0.00055 - 11.2, wz * 0.00055 + 3.7, 2));
   let diverseCeiling = 55.0 + (massif * 235.0 + crag * 125.0) * (0.35 + 0.65 * pocket);
-  let blendedTop = 210.0 + (diverseCeiling - 210.0) * 1.50;
+  let blendedTop = 210.0 + (diverseCeiling - 210.0) * ${TERRAIN_CFG.MID_RELIEF.toFixed(2)};
   let localCeiling = clamp(mix(95.0, blendedTop, 0.25 + 0.75 * proximityCalm), 48.0, 435.0);
 
-  // Layer 2B: Variable Karst Depth Floor (CFG_KARST_DEPTH = 1.40)
+  // Layer 2B: Variable Karst Depth Floor
   let broad = smoothstep(-0.38, 0.48, fbm2(wx * 0.00072 + 15.3, wz * 0.00072 - 8.2, 3));
   let chasm = pow(clamp(fbm2(wx * 0.0020 - 9.1, wz * 0.0020 + 6.4, 2) * 0.5 + 0.5, 0.0, 1.0), 1.65);
   let deepMask = clamp(broad * 0.65 + chasm * 0.55, 0.0, 1.0);
   let shallowFloor = max(12.0, localCeiling - 42.0);
   let deepFloor = -155.0 * proximityCalm;
   let variedFloor = mix(shallowFloor, deepFloor, deepMask);
-  let karstFloor = clamp(8.0 + (variedFloor - 8.0) * 1.40, -155.0, localCeiling - 36.0);
+  let karstFloor = clamp(8.0 + (variedFloor - 8.0) * ${TERRAIN_CFG.KARST_DEPTH.toFixed(2)}, -155.0, localCeiling - 36.0);
 
-  // Layer 2C: Large-Scale Smooth <-> Rugged Zones (CFG_RUGGED_VAR = 1.50)
+  // Layer 2C: Large-Scale Smooth <-> Rugged Zones
   let macroReg = fbm2(wx * 0.00042 - 6.7, wz * 0.00042 + 12.4, 2);
   let subReg = fbm2(wx * 0.00095 + 3.8, wz * 0.00095 - 7.1, 2);
   let rawRug = smoothstep(-0.55, 0.55, macroReg * 0.72 + subReg * 0.28);
-  let rugged = max(0.08, 1.0 + (mix(0.14, 1.30, rawRug) - 1.0) * 1.50);
+  let rugged = max(0.08, 1.0 + (mix(0.14, 1.30, rawRug) - 1.0) * ${TERRAIN_CFG.RUGGED_VAR.toFixed(2)});
 
-  let strataPhase = fbm3(wx * 0.005, 0.0, wz * 0.005, 93.0) * 1.2;
+  let strataPhase = fbm3(wx * 0.005, 0.0, wz * 0.005, ${(TERRAIN_CFG.SEED + 51).toFixed(1)}) * 1.2;
 
-  let shaftN1 = noise3D(wx * 0.009, 0.5, wz * 0.009, 349.0);
-  let shaftN2 = noise3D(wx * 0.009 + 14.2, 0.5, wz * 0.009 - 9.8, 451.0);
+  let shaftN1 = noise3D(wx * 0.009, 0.5, wz * 0.009, ${(TERRAIN_CFG.SEED + 307).toFixed(1)});
+  let shaftN2 = noise3D(wx * 0.009 + 14.2, 0.5, wz * 0.009 - 9.8, ${(TERRAIN_CFG.SEED + 409).toFixed(1)});
   let shaftDist = length(vec2<f32>(shaftN1, shaftN2));
   let shaftCarve = select(0.0, (1.0 - shaftDist / 0.22) * 2.1, shaftDist < 0.22);
 
-  let basinNoise = fbm3(wx * 0.0017, 0.25, wz * 0.0017, 655.0);
-  let threshold = 0.55 - 0.65 * 0.72;
+  let basinNoise = fbm3(wx * 0.0017, 0.25, wz * 0.0017, ${(TERRAIN_CFG.SEED + 613).toFixed(1)});
+  let threshold = 0.55 - ${TERRAIN_CFG.OPEN_BASINS.toFixed(2)} * 0.72;
   let openMask = smoothstep(0.0, 1.0, clamp((basinNoise - threshold) / 0.42, 0.0, 1.0));
-  let valleyFloor = karstFloor + 18.0 + fbm3(wx * 0.006, 0.0, wz * 0.006, 743.0) * 14.0;
+  let valleyFloor = karstFloor + 18.0 + fbm3(wx * 0.006, 0.0, wz * 0.006, ${(TERRAIN_CFG.SEED + 701).toFixed(1)}) * 14.0;
 
   // Uniform localYStep across the whole ring (prevents grid shearing across steep karstFloor jumps!)
   let localYStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
@@ -266,29 +268,29 @@ fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
   let baseSlope = (0.68 - depthFrac * (1.02 / max(0.24, vert))) * 1.48;
 
   let warpAmp = (5.0 + 30.0 * rugged) * proximityCalm;
-  let warpX = fbm3(x * 0.0055, localY * 0.0055, z * 0.0055, 45.1) * warpAmp;
-  let warpZ = fbm3(x * 0.0055 + 17.0, localY * 0.0055, z * 0.0055 - 11.0, 51.4) * warpAmp;
+  let warpX = fbm3(x * 0.0055, localY * 0.0055, z * 0.0055, ${(TERRAIN_CFG.SEED + 3.1).toFixed(1)}) * warpAmp;
+  let warpZ = fbm3(x * 0.0055 + 17.0, localY * 0.0055, z * 0.0055 - 11.0, ${(TERRAIN_CFG.SEED + 9.4).toFixed(1)}) * warpAmp;
   let wx = x + warpX;
   let wz = z + warpZ;
 
-  let macroRock = fbm3(wx * 0.0065, localY * 0.0022, wz * 0.0065, 42.0) * (0.28 + 0.76 * rugged * proximityCalm);
-  let fineCrag = select(0.0, noise3D(wx * 0.018, localY * 0.018, wz * 0.018, 199.0) * 0.28 * (rugged - 0.35) * proximityCalm, rugged > 0.35);
+  let macroRock = fbm3(wx * 0.0065, localY * 0.0022, wz * 0.0065, ${TERRAIN_CFG.SEED.toFixed(1)}) * (0.28 + 0.76 * rugged * proximityCalm);
+  let fineCrag = select(0.0, noise3D(wx * 0.018, localY * 0.018, wz * 0.018, ${(TERRAIN_CFG.SEED + 157).toFixed(1)}) * 0.28 * (rugged - 0.35) * proximityCalm, rugged > 0.35);
 
   let rawStrata = cos(localY * (6.2831853 / 36.0) + col.c.x);
-  let sharpStrata = sign(rawStrata) * pow(abs(rawStrata), 0.7525);
-  let strataTerm = sharpStrata * 0.52 * 0.22 * rugged * proximityCalm;
+  let sharpStrata = sign(rawStrata) * pow(abs(rawStrata), ${TERRACE_POW});
+  let strataTerm = sharpStrata * 0.52 * ${TERRAIN_CFG.STRATA.toFixed(2)} * rugged * proximityCalm;
 
   var d = baseSlope + macroRock + fineCrag + strataTerm;
 
   let upperCaveTaper = 1.0 - smoothstep(0.50, 0.88, depthFrac) * 0.72;
-  let gScale = 0.028 / 1.60;
+  let gScale = 0.028 / ${TERRAIN_CFG.CAVE_SCALE.toFixed(2)};
   let g1 = gyroid(wx * gScale, localY * gScale * 1.15, wz * gScale);
   let lowTunnelBoost = 1.0 + max(0.0, 1.0 - depthFrac * 1.6) * 0.50;
-  let gyroidCarve = (0.58 - abs(g1)) * 1.15 * 0.92 * lowTunnelBoost * upperCaveTaper * (0.35 + 0.65 * proximityCalm) * (0.55 + 0.48 * rugged);
+  let gyroidCarve = (0.58 - abs(g1)) * 1.15 * ${TERRAIN_CFG.GYROID.toFixed(2)} * lowTunnelBoost * upperCaveTaper * (0.35 + 0.65 * proximityCalm) * (0.55 + 0.48 * rugged);
   d = d - max(0.0, gyroidCarve);
 
   if (params.extra.x > 0.5 && depthFrac > 0.12 && depthFrac < 0.85 && proximityCalm > 0.2) {
-    let rampWave = sin(localY * 0.075 + x * 0.022 + z * 0.018 + 21.0);
+    let rampWave = sin(localY * 0.075 + x * 0.022 + z * 0.018 + ${(TERRAIN_CFG.SEED * 0.5).toFixed(1)});
     if (rampWave > 0.72) {
       let rampBoost = (rampWave - 0.72) / 0.28;
       let nearSurface = exp(-d * d * 1.8);
@@ -296,12 +298,12 @@ fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
     }
   }
 
-  let scale = 0.011 / 1.60;
-  let wA = fbm3(x * scale, localY * scale * 0.9, z * scale, 143.0);
-  let wB = fbm3(x * scale + 31.4, localY * scale * 0.9 - 12.7, z * scale + 19.2, 253.0);
+  let scale = 0.011 / ${TERRAIN_CFG.CAVE_SCALE.toFixed(2)};
+  let wA = fbm3(x * scale, localY * scale * 0.9, z * scale, ${(TERRAIN_CFG.SEED + 101).toFixed(1)});
+  let wB = fbm3(x * scale + 31.4, localY * scale * 0.9 - 12.7, z * scale + 19.2, ${(TERRAIN_CFG.SEED + 211).toFixed(1)});
   let wormDist = length(vec2<f32>(wA, wB));
   let lowBoost = select(1.0, 1.25, depthFrac < 0.45);
-  let tunnelRadius = (0.24 + 0.36 * 0.26) * lowBoost * (0.45 + 0.55 * upperCaveTaper);
+  let tunnelRadius = (0.24 + ${TERRAIN_CFG.WORMHOLES.toFixed(2)} * 0.26) * lowBoost * (0.45 + 0.55 * upperCaveTaper);
   if (wormDist < tunnelRadius) {
     d = d - (1.0 - wormDist / tunnelRadius) * 2.3 * (0.35 + 0.65 * upperCaveTaper);
   }
@@ -314,18 +316,18 @@ fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 
   if (params.extra.x > 0.5 && depthFrac > 0.40 && depthFrac < 0.90 && proximityCalm > 0.25 && openMask < 0.55) {
-    let bWeb1 = 1.0 - abs(fbm3(x * 0.0052, 0.1, z * 0.0052, 851.0));
-    let bWeb2 = 1.0 - abs(fbm3(x * 0.0046 + 19.3, 0.4, z * 0.0046 - 11.7, 961.0));
+    let bWeb1 = 1.0 - abs(fbm3(x * 0.0052, 0.1, z * 0.0052, ${(TERRAIN_CFG.SEED + 809).toFixed(1)}));
+    let bWeb2 = 1.0 - abs(fbm3(x * 0.0046 + 19.3, 0.4, z * 0.0046 - 11.7, ${(TERRAIN_CFG.SEED + 919).toFixed(1)}));
     if (bWeb1 > 0.82 || bWeb2 > 0.84) {
       let slab = max(40.0, localCeiling - karstFloor);
-      let deckY1 = karstFloor + slab * 0.52 + noise3D(x * 0.004, 0.0, z * 0.004, 865.0) * 16.0;
-      let deckY2 = karstFloor + slab * 0.76 + noise3D(x * 0.004, 1.0, z * 0.004, 983.0) * 16.0;
+      let deckY1 = karstFloor + slab * 0.52 + noise3D(x * 0.004, 0.0, z * 0.004, ${(TERRAIN_CFG.SEED + 823).toFixed(1)}) * 16.0;
+      let deckY2 = karstFloor + slab * 0.76 + noise3D(x * 0.004, 1.0, z * 0.004, ${(TERRAIN_CFG.SEED + 941).toFixed(1)}) * 16.0;
       let basinSuppress = 1.0 - smoothstep(0.15, 0.55, openMask);
       let band1 = exp(-pow((localY - deckY1) / 15.0, 2.0));
       let band2 = exp(-pow((localY - deckY2) / 14.0, 2.0));
       let ribbon1 = max(0.0, (bWeb1 - 0.85) / 0.15) * band1;
       let ribbon2 = max(0.0, (bWeb2 - 0.86) / 0.14) * band2;
-      let bridgeSolid = max(ribbon1, ribbon2) * 2.4 * 0.80 * proximityCalm * basinSuppress;
+      let bridgeSolid = max(ribbon1, ribbon2) * 2.4 * ${TERRAIN_CFG.HIGH_BRIDGES.toFixed(2)} * proximityCalm * basinSuppress;
       if (bridgeSolid > 0.02) {
         d = max(d, bridgeSolid - 0.35);
       }
@@ -787,6 +789,11 @@ export class GPUClipmapTerrain {
         minX: 0, maxX: 0, minZ: 0, maxZ: 0,
       };
     });
+    // Pre-allocated uniform & indirect reset staging buffers (zero per-dispatch GC churn)
+    this._pData = new ArrayBuffer(64);
+    this._f32 = new Float32Array(this._pData);
+    this._u32 = new Uint32Array(this._pData);
+    this._zeroIndirect = new Uint32Array([0, 1, 0, 0]);
   }
 
   _dispatchRing(ring, innerRing) {
@@ -799,9 +806,8 @@ export class GPUClipmapTerrain {
     ring.minZ = originZ;
     ring.maxZ = originZ + (GZ - 1) * voxelSize;
 
-    const pData = new ArrayBuffer(64);
-    const f32 = new Float32Array(pData);
-    const u32 = new Uint32Array(pData);
+    const f32 = this._f32;
+    const u32 = this._u32;
     f32[0] = originX;
     f32[1] = originZ;
     f32[2] = voxelSize;
@@ -812,11 +818,13 @@ export class GPUClipmapTerrain {
       f32[9]  = innerRing.maxX - holeMargin;
       f32[10] = innerRing.minZ + holeMargin;
       f32[11] = innerRing.maxZ - holeMargin;
+    } else {
+      f32[8] = f32[9] = f32[10] = f32[11] = 0;
     }
     f32[12] = ring.index === 0 ? 1.0 : 0.0; // Fine ramps & sky-bridges on Ring 0
 
-    this.device.queue.writeBuffer(this.paramsBuf, 0, pData);
-    this.device.queue.writeBuffer(ring.indGpuBuf, 0, new Uint32Array([0, 1, 0, 0]));
+    this.device.queue.writeBuffer(this.paramsBuf, 0, this._pData);
+    this.device.queue.writeBuffer(ring.indGpuBuf, 0, this._zeroIndirect);
 
     const wx3 = Math.ceil(GX / 4), wy3 = Math.ceil(gy / 4), wz3 = Math.ceil(GZ / 4);
     const wx2 = Math.ceil(GX / 8), wz2 = Math.ceil(GZ / 8);
