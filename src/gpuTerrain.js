@@ -6,9 +6,9 @@ import * as THREE from 'three/webgpu';
 // + IndirectStorageBufferAttribute (ZERO CPU readback, 4 total drawIndirect calls out to 17.6 km!).
 
 const GX = 128;
-const GY = 52;
+const GY = 64;
 const GZ = 128;
-const MAX_VERTS_PER_RING = 1_500_000; // 128x52x128 maxes ~650k verts -> impossible to overflow!
+const MAX_VERTS_PER_RING = 1_500_000; // 128x64x128 maxes ~750k verts -> impossible to overflow!
 const LOCAL_Y_MIN = -165.0;
 const LOCAL_Y_SPAN = 615.0; // -165m .. +450m uniform vertical coordinates across every ring!
 
@@ -50,9 +50,19 @@ struct DrawIndirect {
 @group(0) @binding(7) var<storage, read_write> indirect: DrawIndirect;
 @group(0) @binding(8) var<storage, read_write> grounded: array<u32>;
 
+// 100% bit-exact 32-bit integer hash (identical between CPU JS and GPU WGSL!)
+fn hashU32(v: u32) -> f32 {
+  var h = v;
+  h = (h ^ (h >> 16u)) * 0x7feb352du;
+  h = (h ^ (h >> 15u)) * 0x846ca68bu;
+  h = h ^ (h >> 16u);
+  return f32(h & 0x00ffffffu) / 16777216.0;
+}
+
 fn hash2(p: vec2<f32>) -> f32 {
-  let n = sin(p.x * 127.1 + p.y * 311.7) * 43758.5453123;
-  return fract(n);
+  let ix = bitcast<u32>(i32(p.x));
+  let iz = bitcast<u32>(i32(p.y));
+  return hashU32(ix * 374761393u + iz * 668265263u);
 }
 
 fn noise2D(x: f32, z: f32) -> f32 {
@@ -79,8 +89,11 @@ fn fbm2(x: f32, z: f32, octaves: i32) -> f32 {
 }
 
 fn hash3(p: vec3<f32>, seed: f32) -> f32 {
-  let n = sin(p.x * 127.1 + p.y * 311.7 + p.z * 74.7 + seed * 19.19) * 43758.5453123;
-  return fract(n);
+  let ix = bitcast<u32>(i32(p.x));
+  let iy = bitcast<u32>(i32(p.y));
+  let iz = bitcast<u32>(i32(p.z));
+  let s  = bitcast<u32>(i32(round(seed * 100.0)));
+  return hashU32(ix * 374761393u + iy * 668265263u + iz * 2147483647u + s * 1274126177u);
 }
 
 fn noise3D(x: f32, y: f32, z: f32, seed: f32) -> f32 {
@@ -297,6 +310,25 @@ fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (openMask > 0.001) {
     let openAirTarget = (valleyFloor - localY) * 0.068;
     d = mix(d, openAirTarget, openMask * 0.88);
+  }
+
+  if (params.extra.x > 0.5 && depthFrac > 0.40 && depthFrac < 0.90 && proximityCalm > 0.25 && openMask < 0.55) {
+    let bWeb1 = 1.0 - abs(fbm3(x * 0.0052, 0.1, z * 0.0052, 851.0));
+    let bWeb2 = 1.0 - abs(fbm3(x * 0.0046 + 19.3, 0.4, z * 0.0046 - 11.7, 961.0));
+    if (bWeb1 > 0.82 || bWeb2 > 0.84) {
+      let slab = max(40.0, localCeiling - karstFloor);
+      let deckY1 = karstFloor + slab * 0.52 + noise3D(x * 0.004, 0.0, z * 0.004, 865.0) * 16.0;
+      let deckY2 = karstFloor + slab * 0.76 + noise3D(x * 0.004, 1.0, z * 0.004, 983.0) * 16.0;
+      let basinSuppress = 1.0 - smoothstep(0.15, 0.55, openMask);
+      let band1 = exp(-pow((localY - deckY1) / 15.0, 2.0));
+      let band2 = exp(-pow((localY - deckY2) / 14.0, 2.0));
+      let ribbon1 = max(0.0, (bWeb1 - 0.85) / 0.15) * band1;
+      let ribbon2 = max(0.0, (bWeb2 - 0.86) / 0.14) * band2;
+      let bridgeSolid = max(ribbon1, ribbon2) * 2.4 * 0.80 * proximityCalm * basinSuppress;
+      if (bridgeSolid > 0.02) {
+        d = max(d, bridgeSolid - 0.35);
+      }
+    }
   }
 
   d = max(d, (karstFloor - localY) * 0.32);

@@ -47,9 +47,18 @@ const CFG_KARST_DEPTH = 1.40;  // Layer 2B: Variable karst carving depth (floor)
 const CFG_RUGGED_VAR = 1.50;   // Layer 2C: Large-scale smooth <-> rugged zones
 const CFG_VERT_MULT = 1.20;    // Verticality multiplier
 
+// 100% bit-exact 32-bit integer hash (identical between CPU JS and GPU WGSL f32!)
+function hashU32(h) {
+  h = h >>> 0;
+  h = Math.imul(h ^ (h >>> 16), 0x7feb352d) >>> 0;
+  h = Math.imul(h ^ (h >>> 15), 0x846ca68b) >>> 0;
+  h = (h ^ (h >>> 16)) >>> 0;
+  return (h & 0x00ffffff) / 16777216.0;
+}
+
 function hash2(ix, iz) {
-  const n = Math.sin(ix * 127.1 + iz * 311.7) * 43758.5453123;
-  return n - Math.floor(n);
+  const h = (Math.imul(ix | 0, 374761393) + Math.imul(iz | 0, 668265263)) >>> 0;
+  return hashU32(h);
 }
 
 function noise2D(x, z) {
@@ -77,8 +86,9 @@ function fbm2(x, z, octaves = 3) {
 }
 
 function hash3(ix, iy, iz, seed) {
-  const n = Math.sin(ix * 127.1 + iy * 311.7 + iz * 74.7 + seed * 19.19) * 43758.5453123;
-  return n - Math.floor(n);
+  const s = Math.round(seed * 100) | 0;
+  const h = (Math.imul(ix | 0, 374761393) + Math.imul(iy | 0, 668265263) + Math.imul(iz | 0, 2147483647) + Math.imul(s, 1274126177)) >>> 0;
+  return hashU32(h);
 }
 
 function noise3D(x, y, z, seed) {
