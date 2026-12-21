@@ -1,5 +1,20 @@
 import * as THREE from 'three/webgpu';
-import { uniform, attribute, positionLocal, vec3, length, smoothstep, mix } from 'three/tsl';
+import {
+  uniform,
+  attribute,
+  positionLocal,
+  positionWorld,
+  normalWorld,
+  vertexColor,
+  vec3,
+  float,
+  sin,
+  cos,
+  length,
+  smoothstep,
+  mix,
+  clamp,
+} from 'three/tsl';
 import { GPUClipmapTerrain } from './gpuTerrain.js';
 import {
   WORLD_HALF_X,
@@ -76,7 +91,22 @@ function createCollisionMeshFromData(data, mat) {
 export function buildVolumetricWorld(scene, renderer) {
   const rng = createRng(99103);
 
-  // 1. 4-Ring GPU-Resident Clipmap 3D Terrain (0m -> 17.6 km diameter in 4 drawIndirect calls!)
+  // 1. 4-Ring GPU-Resident Clipmap 3D Terrain (0m -> 17.8 km diameter in 4 drawIndirect calls!)
+  const uPlayerPos = uniform(new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z));
+
+  // TSL Procedural Rock Micro-Detail: stratified mineral grain + crevice AO (fades smoothly with distance -> zero moire!)
+  const distToCam = length(positionWorld.xz.sub(uPlayerPos.xz));
+  const detailFade = float(1.0).sub(smoothstep(110.0, 480.0, distToCam));
+  const strataWave = sin(
+    positionWorld.y.mul(0.82).add(
+      sin(positionWorld.x.mul(0.038).add(positionWorld.z.mul(0.031))).mul(2.4)
+    )
+  );
+  const microGrain = sin(positionWorld.x.mul(0.71).add(positionWorld.z.mul(0.53)))
+    .mul(cos(positionWorld.z.mul(0.67).sub(positionWorld.y.mul(0.49))));
+  const detailMod = float(1.0).add(strataWave.mul(0.065).add(microGrain.mul(0.055)).mul(detailFade));
+  const creviceAO = mix(float(0.82), float(1.06), clamp(normalWorld.y.mul(0.5).add(0.5), 0.0, 1.0));
+
   const terrainMat = new THREE.MeshStandardNodeMaterial({
     vertexColors: true,
     roughness: 0.92,
@@ -84,11 +114,12 @@ export function buildVolumetricWorld(scene, renderer) {
     flatShading: true,
     side: THREE.FrontSide,
   });
+  terrainMat.colorNode = vertexColor().rgb.mul(detailMod).mul(creviceAO);
+  terrainMat.roughnessNode = clamp(float(0.88).add(microGrain.mul(0.10).mul(detailFade)), 0.74, 0.98);
 
   const gpuTerrain = new GPUClipmapTerrain(renderer, scene, terrainMat);
 
   // 2. Far-Range Continental Horizon Mesh (~8.8km -> 20km) using pure TSL NodeMaterial
-  const uPlayerPos = uniform(new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z));
   {
     const macroGeo = new THREE.PlaneGeometry(14800, 23600, 180, 280);
     macroGeo.rotateX(-Math.PI / 2);
@@ -208,7 +239,7 @@ export function buildVolumetricWorld(scene, renderer) {
     }
   }
 
-  // 4. Fluorescent Green Subterranean Crystals + 3 Pooled Green PointLights
+  // 4. Fluorescent Green Subterranean Crystals (1 InstancedMesh = 255 shards!) + 3 Pooled Green PointLights
   const crystalLightAnchors = [];
   const greenCrystalMat = new THREE.MeshStandardMaterial({
     color: 0x4dff88,
@@ -218,11 +249,14 @@ export function buildVolumetricWorld(scene, renderer) {
     flatShading: true,
   });
   const sharedCrystalGeo = new THREE.ConeGeometry(0.95, 4.2, 5);
-  const crystalMeshes = [];
+  const CRYSTAL_CLUSTERS = 85;
+  const crystalInstMesh = new THREE.InstancedMesh(sharedCrystalGeo, greenCrystalMat, CRYSTAL_CLUSTERS * 3);
+  crystalInstMesh.frustumCulled = false;
+  const _instDummy = new THREE.Object3D();
 
-  for (let i = 0; i < 85; i++) {
+  for (let i = 0; i < CRYSTAL_CLUSTERS; i++) {
     const cx = (rng() - 0.5) * 4600;
-    const cz = -8600 + (i / 84) * 18800;
+    const cz = -8600 + (i / (CRYSTAL_CLUSTERS - 1)) * 18800;
     const col = sampleColumnContext(cx, cz);
     const macroY = col.macroY;
     let cy = macroY + col.karstFloor + 12;
@@ -237,18 +271,17 @@ export function buildVolumetricWorld(scene, renderer) {
         break;
       }
     }
-    const cluster = new THREE.Group();
-    cluster.position.set(cx, cy, cz);
     for (let k = 0; k < 3; k++) {
-      const shard = new THREE.Mesh(sharedCrystalGeo, greenCrystalMat);
-      shard.position.set((k - 1) * 0.9, 1.5, (k === 1 ? 0.5 : -0.3));
-      shard.rotation.set((k - 1) * 0.28, k * 1.1, (1 - k) * 0.25);
-      cluster.add(shard);
+      _instDummy.position.set(cx + (k - 1) * 0.9, cy + 1.5, cz + (k === 1 ? 0.5 : -0.3));
+      _instDummy.rotation.set((k - 1) * 0.28, k * 1.1, (1 - k) * 0.25);
+      _instDummy.scale.set(1, 1, 1);
+      _instDummy.updateMatrix();
+      crystalInstMesh.setMatrixAt(i * 3 + k, _instDummy.matrix);
     }
-    scene.add(cluster);
-    crystalMeshes.push({ obj: cluster, x: cx, z: cz });
     crystalLightAnchors.push({ x: cx, y: cy + 2.5, z: cz });
   }
+  crystalInstMesh.instanceMatrix.needsUpdate = true;
+  scene.add(crystalInstMesh);
 
   const pooledCrystalLights = [];
   for (let i = 0; i < 3; i++) {
@@ -258,7 +291,7 @@ export function buildVolumetricWorld(scene, renderer) {
     pooledCrystalLights.push(pl);
   }
 
-  // 5. Speed Surge Buffs (> 10 km from the Arbiter) & High-Jump Launch Pads
+  // 5. Instanced Speed Surge Buffs (> 10 km from the Arbiter) & Instanced High-Jump Launch Pads
   const speedBuffs = [];
   const jumpPads = [];
   const mapFeatures = { buffs: [], jumpPads: [] };
@@ -271,38 +304,55 @@ export function buildVolumetricWorld(scene, renderer) {
     flatShading: true,
   });
   const sharedBuffGeo = new THREE.OctahedronGeometry(1.6, 0);
+  const BUFF_COUNT = 36;
+  const buffInstMesh = new THREE.InstancedMesh(sharedBuffGeo, speedBuffMat, BUFF_COUNT);
+  buffInstMesh.frustumCulled = false;
 
-  for (let i = 0; i < 36; i++) {
-    const bz = i === 0 ? 10410 : 650 + (i / 35) * 9600;
+  for (let i = 0; i < BUFF_COUNT; i++) {
+    const bz = i === 0 ? 10410 : 650 + (i / (BUFF_COUNT - 1)) * 9600;
     const bx = i === 0 ? 14 : (rng() - 0.5) * 4200;
     const by = findTopSurfaceY(bx, bz);
-    const orb = new THREE.Mesh(sharedBuffGeo, speedBuffMat);
-    orb.position.set(bx, by + 2.2, bz);
-    scene.add(orb);
-    speedBuffs.push({ mesh: orb, x: bx, baseY: by + 2.2, z: bz, cooldown: 0, phase: rng() * Math.PI * 2 });
+    _instDummy.position.set(bx, by + 2.2, bz);
+    _instDummy.rotation.set(0, 0, 0);
+    _instDummy.scale.set(1, 1, 1);
+    _instDummy.updateMatrix();
+    buffInstMesh.setMatrixAt(i, _instDummy.matrix);
+    speedBuffs.push({ index: i, x: bx, baseY: by + 2.2, z: bz, cooldown: 0, phase: rng() * Math.PI * 2 });
     mapFeatures.buffs.push({ x: bx, z: bz });
   }
+  buffInstMesh.instanceMatrix.needsUpdate = true;
+  scene.add(buffInstMesh);
 
   const padBaseMat = new THREE.MeshStandardMaterial({ color: 0x221d30, roughness: 0.65, metalness: 0.45, flatShading: true });
   const padGlowMat = new THREE.MeshStandardMaterial({ color: 0xc27dff, emissive: 0x9b4dff, emissiveIntensity: 2.3, roughness: 0.2, flatShading: true });
   const sharedPadBaseGeo = new THREE.CylinderGeometry(3.4, 4.0, 0.9, 8);
   const sharedPadRingGeo = new THREE.TorusGeometry(2.3, 0.26, 6, 16);
   sharedPadRingGeo.rotateX(Math.PI / 2);
+  const PAD_COUNT = 44;
+  const padBaseInstMesh = new THREE.InstancedMesh(sharedPadBaseGeo, padBaseMat, PAD_COUNT);
+  const padRingInstMesh = new THREE.InstancedMesh(sharedPadRingGeo, padGlowMat, PAD_COUNT);
+  padBaseInstMesh.frustumCulled = false;
+  padRingInstMesh.frustumCulled = false;
 
-  for (let i = 0; i < 44; i++) {
-    const jz = i === 0 ? 10445 : -8400 + (i / 43) * 18600;
+  for (let i = 0; i < PAD_COUNT; i++) {
+    const jz = i === 0 ? 10445 : -8400 + (i / (PAD_COUNT - 1)) * 18600;
     const jx = i === 0 ? -18 : (rng() - 0.5) * 4400;
     const jy = findTopSurfaceY(jx, jz) + 0.3;
-    const padGroup = new THREE.Group();
-    padGroup.position.set(jx, jy, jz);
-    padGroup.add(new THREE.Mesh(sharedPadBaseGeo, padBaseMat));
-    const ring = new THREE.Mesh(sharedPadRingGeo, padGlowMat);
-    ring.position.y = 0.65;
-    padGroup.add(ring);
-    scene.add(padGroup);
-    jumpPads.push({ group: padGroup, ring, x: jx, y: jy, z: jz, cooldown: 0, phase: rng() * Math.PI * 2 });
+    _instDummy.position.set(jx, jy, jz);
+    _instDummy.rotation.set(0, 0, 0);
+    _instDummy.scale.set(1, 1, 1);
+    _instDummy.updateMatrix();
+    padBaseInstMesh.setMatrixAt(i, _instDummy.matrix);
+    _instDummy.position.set(jx, jy + 0.65, jz);
+    _instDummy.updateMatrix();
+    padRingInstMesh.setMatrixAt(i, _instDummy.matrix);
+    jumpPads.push({ index: i, x: jx, y: jy, z: jz, cooldown: 0, phase: rng() * Math.PI * 2 });
     mapFeatures.jumpPads.push({ x: jx, z: jz });
   }
+  padBaseInstMesh.instanceMatrix.needsUpdate = true;
+  padRingInstMesh.instanceMatrix.needsUpdate = true;
+  scene.add(padBaseInstMesh);
+  scene.add(padRingInstMesh);
 
   // 6. THE SANCTUM & INVERTED OBSIDIAN PYLON AT (0, baseY, -9500)
   const sanctumGroup = new THREE.Group();
@@ -446,13 +496,6 @@ export function buildVolumetricWorld(scene, renderer) {
               pl.visible = false;
             }
           }
-          const cMaxD2 = 900 * 900;
-          for (let i = 0; i < crystalMeshes.length; i++) {
-            const cm = crystalMeshes[i];
-            const dx = px - cm.x;
-            const dz = pz - cm.z;
-            cm.obj.visible = dx * dx + dz * dz < cMaxD2;
-          }
         }
         for (let i = 0; i < pooledCrystalLights.length; i++) {
           const pl = pooledCrystalLights[i];
@@ -460,36 +503,48 @@ export function buildVolumetricWorld(scene, renderer) {
         }
 
         const buffMaxD2 = 1400 * 1400;
+        let buffsDirty = false;
         for (let i = 0; i < speedBuffs.length; i++) {
           const b = speedBuffs[i];
           if (b.cooldown > 0) {
             b.cooldown = Math.max(0, b.cooldown - dt);
-            b.mesh.visible = false;
+            _instDummy.position.set(b.x, b.baseY, b.z);
+            _instDummy.scale.set(0, 0, 0);
+            _instDummy.updateMatrix();
+            buffInstMesh.setMatrixAt(b.index, _instDummy.matrix);
+            buffsDirty = true;
             continue;
           }
           const dx = px - b.x;
           const dz = pz - b.z;
-          const vis = dx * dx + dz * dz < buffMaxD2;
-          b.mesh.visible = vis;
-          if (vis) {
-            b.mesh.rotation.y = elapsed * 2.2 + b.phase;
-            b.mesh.position.y = b.baseY + Math.sin(elapsed * 3.1 + b.phase) * 0.45;
+          if (dx * dx + dz * dz < buffMaxD2) {
+            _instDummy.position.set(b.x, b.baseY + Math.sin(elapsed * 3.1 + b.phase) * 0.45, b.z);
+            _instDummy.rotation.set(0, elapsed * 2.2 + b.phase, 0);
+            _instDummy.scale.set(1, 1, 1);
+            _instDummy.updateMatrix();
+            buffInstMesh.setMatrixAt(b.index, _instDummy.matrix);
+            buffsDirty = true;
           }
         }
+        if (buffsDirty) buffInstMesh.instanceMatrix.needsUpdate = true;
 
         const padMaxD2 = 1500 * 1500;
+        let padsDirty = false;
         for (let i = 0; i < jumpPads.length; i++) {
           const jp = jumpPads[i];
           if (jp.cooldown > 0) jp.cooldown = Math.max(0, jp.cooldown - dt);
           const dx = px - jp.x;
           const dz = pz - jp.z;
-          const vis = dx * dx + dz * dz < padMaxD2;
-          jp.group.visible = vis;
-          if (vis) {
-            jp.ring.position.y = 0.65 + Math.sin(elapsed * 4.2 + jp.phase) * 0.35;
-            jp.ring.rotation.y = elapsed * 1.4;
+          if (dx * dx + dz * dz < padMaxD2) {
+            _instDummy.position.set(jp.x, jp.y + 0.65 + Math.sin(elapsed * 4.2 + jp.phase) * 0.35, jp.z);
+            _instDummy.rotation.set(0, elapsed * 1.4, 0);
+            _instDummy.scale.set(1, 1, 1);
+            _instDummy.updateMatrix();
+            padRingInstMesh.setMatrixAt(jp.index, _instDummy.matrix);
+            padsDirty = true;
           }
         }
+        if (padsDirty) padRingInstMesh.instanceMatrix.needsUpdate = true;
       }
     },
   };

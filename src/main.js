@@ -3,10 +3,15 @@ import {
   uniform,
   uv,
   positionLocal,
+  positionWorld,
+  cameraPosition,
   normalView,
   positionViewDirection,
   vec3,
   float,
+  color,
+  fog,
+  pass,
   sin,
   atan2,
   length,
@@ -19,6 +24,7 @@ import {
   clamp,
   mod,
 } from 'three/tsl';
+import { bloom } from 'three/addons/tsl/display/BloomNode.js';
 import { buildVolumetricWorld, SANCTUM_POS, SANCTUM_WIN_RADIUS, SPAWN_POS } from './volumetricWorld.js';
 import { Watcher } from './watcher.js';
 import { Player } from './player.js';
@@ -43,9 +49,6 @@ renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0c1120);
-// Cosmic twilight-indigo horizon fog matching the nebula sky so distant 3D mountains (up to 8.8km+)
-// read as dramatic layered silhouettes instead of washing out!
-scene.fog = new THREE.FogExp2(0x131a2c, 0.000044);
 
 const camera = new THREE.PerspectiveCamera(
   64,
@@ -55,6 +58,25 @@ const camera = new THREE.PerspectiveCamera(
 );
 // Add camera to scene so player-attached flashlight renders properly!
 scene.add(camera);
+
+// TSL Altitude-Aware Atmospheric Height Fog (deep karst chasms collect subtle blue-teal mist
+// while high mountain peaks stay crisp silhouettes against the nebula sky!)
+{
+  const fragDist = length(positionWorld.sub(cameraPosition));
+  const distFog = float(1.0).sub(exp(fragDist.mul(-0.000041).mul(fragDist.mul(0.000041))));
+  const chasmDepth = float(1.0).sub(smoothstep(80.0, 440.0, positionWorld.y));
+  const chasmMist = float(1.0).sub(exp(fragDist.mul(-0.00018))).mul(chasmDepth).mul(0.32);
+  const fogFactor = clamp(distFog.add(chasmMist), 0.0, 0.94);
+  const fogCol = mix(color(0x131a2c), color(0x162638), chasmDepth.mul(0.65));
+  scene.fogNode = fog(fogCol, fogFactor);
+}
+
+// WebGPU Native Post-Processing + HDR Bloom (makes Pulsar, Astral Prism, Lasers, Crystals & Pads glow!)
+const postProcessing = new THREE.PostProcessing(renderer);
+const scenePass = pass(scene, camera);
+const scenePassColor = scenePass.getTextureNode('output');
+const bloomPass = bloom(scenePassColor, 0.34, 0.42, 0.88);
+postProcessing.outputNode = scenePassColor.add(bloomPass);
 
 // Diffuse cosmic starlight & nebula sky illumination + subtle warm ground bounce
 const hemiLight = new THREE.HemisphereLight(0x7898d4, 0x2c2424, 0.50);
@@ -667,7 +689,7 @@ window.addEventListener('mousedown', (e) => {
 
 function captureDebugScreenshot() {
   // Render fresh frame immediately so WebGL drawing buffer is populated
-  renderer.render(scene, camera);
+  postProcessing.render();
 
   const src = renderer.domElement;
   const out = document.createElement('canvas');
@@ -886,7 +908,6 @@ function animate() {
         Math.abs(player.position.y - b.baseY) < 4.5
       ) {
         b.cooldown = 45;
-        b.mesh.visible = false;
         player.activateSpeedBoost(14);
         audio.playSpeedBoost();
         showSaveToast('SPEED SURGE ACTIVATED (14s)');
@@ -953,7 +974,7 @@ function animate() {
   starFieldMesh.position.copy(camera.position);
   pulsarGroup.position.copy(camera.position).addScaledVector(pulsarDir, 17500);
 
-  renderer.render(scene, camera);
+  postProcessing.render();
 }
 
 // =========================================================
