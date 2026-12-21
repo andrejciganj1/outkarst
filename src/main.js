@@ -3,14 +3,10 @@ import {
   uniform,
   uv,
   positionLocal,
-  positionWorld,
-  cameraPosition,
   normalView,
   positionViewDirection,
   vec3,
   float,
-  color,
-  fog,
   sin,
   atan2,
   length,
@@ -47,6 +43,9 @@ renderer.toneMappingExposure = 1.08;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0c1120);
+// Cosmic twilight-indigo horizon fog matching the nebula sky so distant 3D mountains (up to 17.8km+)
+// read as dramatic layered silhouettes instead of washing out!
+scene.fog = new THREE.FogExp2(0x131a2c, 0.000044);
 
 const camera = new THREE.PerspectiveCamera(
   64,
@@ -56,18 +55,6 @@ const camera = new THREE.PerspectiveCamera(
 );
 // Add camera to scene so player-attached flashlight renders properly!
 scene.add(camera);
-
-// TSL Altitude-Aware Atmospheric Height Fog (deep karst chasms collect subtle blue-teal mist
-// while high mountain peaks stay crisp silhouettes against the nebula sky!)
-{
-  const fragDist = length(positionWorld.sub(cameraPosition));
-  const distFog = float(1.0).sub(exp(fragDist.mul(-0.000041).mul(fragDist.mul(0.000041))));
-  const chasmDepth = float(1.0).sub(smoothstep(80.0, 440.0, positionWorld.y));
-  const chasmMist = float(1.0).sub(exp(fragDist.mul(-0.00018))).mul(chasmDepth).mul(0.32);
-  const fogFactor = clamp(distFog.add(chasmMist), 0.0, 0.94);
-  const fogCol = mix(color(0x131a2c), color(0x162638), chasmDepth.mul(0.65));
-  scene.fogNode = fog(fogCol, fogFactor);
-}
 
 // Diffuse cosmic starlight & nebula sky illumination + subtle warm ground bounce
 const hemiLight = new THREE.HemisphereLight(0x7898d4, 0x2c2424, 0.50);

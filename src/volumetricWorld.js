@@ -94,7 +94,7 @@ export function buildVolumetricWorld(scene, renderer) {
   // 1. 4-Ring GPU-Resident Clipmap 3D Terrain (0m -> 17.8 km diameter in 4 drawIndirect calls!)
   const uPlayerPos = uniform(new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z));
 
-  // TSL Procedural Rock Micro-Detail: stratified mineral grain + crevice AO (fades smoothly with distance -> zero moire!)
+  // TSL Procedural Rock Micro-Detail: stratified mineral grain + crevice AO + subtle chasm depth tint
   const distToCam = length(positionWorld.xz.sub(uPlayerPos.xz));
   const detailFade = float(1.0).sub(smoothstep(110.0, 480.0, distToCam));
   const strataWave = sin(
@@ -108,7 +108,7 @@ export function buildVolumetricWorld(scene, renderer) {
   const creviceAO = mix(float(0.82), float(1.06), clamp(normalWorld.y.mul(0.5).add(0.5), 0.0, 1.0));
 
   const terrainMat = new THREE.MeshStandardNodeMaterial({
-    vertexColors: true,
+    vertexColors: false,
     roughness: 0.92,
     metalness: 0.05,
     flatShading: true,
