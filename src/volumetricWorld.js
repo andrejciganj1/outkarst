@@ -249,26 +249,39 @@ export function buildVolumetricWorld(scene, renderer) {
     const cz = -8600 + (i / (CRYSTAL_CLUSTERS - 1)) * 18800;
     const col = sampleColumnContext(cx, cz);
     const macroY = col.macroY;
-    let cy = macroY + col.karstFloor + 12;
-    const lyStart = col.karstFloor + 10;
-    const lyEnd = Math.min(col.localCeiling - 12, col.karstFloor + 140);
-    for (let ly = lyStart; ly < lyEnd; ly += 8) {
+    let floorY = null;
+    const lyStart = col.karstFloor + 2;
+    const lyEnd = Math.min(col.localCeiling - 8, col.karstFloor + 140);
+    for (let ly = lyStart; ly < lyEnd; ly += 2.5) {
       if (
         sampleWorldDensityWithColumn(cx, macroY + ly, cz, col, false) <= 0 &&
-        sampleWorldDensityWithColumn(cx, macroY + ly - 6, cz, col, false) > 0
+        sampleWorldDensityWithColumn(cx, macroY + ly - 2.5, cz, col, false) > 0 &&
+        sampleWorldDensityWithColumn(cx, macroY + ly - 6.0, cz, col, false) > 0
       ) {
-        cy = macroY + ly - 2;
+        // Refine exact floor height via 4-step bisection so crystals never float!
+        let lo = ly - 2.5;
+        let hi = ly;
+        for (let b = 0; b < 4; b++) {
+          const mid = (lo + hi) * 0.5;
+          if (sampleWorldDensityWithColumn(cx, macroY + mid, cz, col, false) > 0) lo = mid;
+          else hi = mid;
+        }
+        floorY = macroY + lo;
         break;
       }
     }
+    if (floorY === null) {
+      floorY = findTopSurfaceY(cx, cz);
+    }
     for (let k = 0; k < 3; k++) {
-      _instDummy.position.set(cx + (k - 1) * 0.9, cy + 1.5, cz + (k === 1 ? 0.5 : -0.3));
-      _instDummy.rotation.set((k - 1) * 0.28, k * 1.1, (1 - k) * 0.25);
+      // ConeGeometry height=4.2 (half=2.1) -> center at floorY + 1.1 embeds base ~1.0m cleanly into rock!
+      _instDummy.position.set(cx + (k - 1) * 0.85, floorY + 1.1, cz + (k === 1 ? 0.45 : -0.25));
+      _instDummy.rotation.set((k - 1) * 0.26, k * 1.1, (1 - k) * 0.22);
       _instDummy.scale.set(1, 1, 1);
       _instDummy.updateMatrix();
       crystalInstMesh.setMatrixAt(i * 3 + k, _instDummy.matrix);
     }
-    crystalLightAnchors.push({ x: cx, y: cy + 2.5, z: cz });
+    crystalLightAnchors.push({ x: cx, y: floorY + 2.6, z: cz });
   }
   crystalInstMesh.instanceMatrix.needsUpdate = true;
   scene.add(crystalInstMesh);
