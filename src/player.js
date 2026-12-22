@@ -6,6 +6,8 @@ import {
   WORLD_HALF_X,
   WORLD_HALF_Z,
 } from './volumetricWorld.js';
+import { Climber } from './climbing.js';
+import { ClimbingPicks } from './picks.js';
 
 const STAND_EYE_HEIGHT = 1.35;
 const CROUCH_EYE_HEIGHT = 0.72;
@@ -14,7 +16,9 @@ const PLAYER_RADIUS = 0.85;
 const WALK_SPEED = 8.0;
 const SPRINT_SPEED = 15.2;
 const CROUCH_SPEED = 4.0;
-const GRAVITY = 22.0; // Grounded gravity — use the Grappling Hook (LMB) to scale cliffs & chasms!
+const FLASHLIGHT_INTENSITY = 115;
+const FLASHLIGHT_CLIMBING = 5; // Rock at arm's length would be plain white at full power
+const GRAVITY = 22.0; // Climb (hold W at a wall) or use the Grappling Hook (LMB) to scale cliffs
 const JUMP_VELOCITY = 8.8; // ~1.75m grounded hop
 
 const GRAPPLE_MAX_RANGE = 85.0;
@@ -108,6 +112,15 @@ export class Player {
       leanRight: false,
     };
 
+    this.climber = new Climber(this);
+    this.picks = new ClimbingPicks(scene);
+    this._jolt = 0; // Camera kick from a pick hitting rock, 1 fading to 0
+    this._joltSide = 1;
+    this._offWall = false;
+    this._safePos = new THREE.Vector3();
+    this._hasSafePos = false;
+    this._safeTick = 0;
+
     this._bindEvents();
     this.reset();
   }
@@ -191,6 +204,11 @@ export class Player {
     this.stepAccum = 0;
     this.releaseGrapple(false);
     this.grappleCooldown = 0;
+    this.climber.reset();
+    this.picks.reset();
+    this._jolt = 0;
+    this._offWall = false;
+    this._hasSafePos = false;
     this.world.ensureChunksAround(this.position.x, this.position.z);
     if (!hasCustom || !Number.isFinite(customSpawn.y)) this._snapToFloor();
     this._syncCamera(0);
@@ -215,6 +233,18 @@ export class Player {
     this.position.y = floors.reduce((best, f) => (Math.abs(f - y) < Math.abs(best - y) ? f : best));
   }
 
+  // Remembers standing room, for _escapeRock
+  _rememberSafePos(meshes) {
+    this._rayOrigin.copy(this.position);
+    this._rayOrigin.y += 0.1;
+    this.raycaster.set(this._rayOrigin, this._upDir);
+    this.raycaster.near = 0;
+    this.raycaster.far = 1.7;
+    if (this.raycaster.intersectObjects(meshes, false).length > 0) return;
+    this._safePos.copy(this.position);
+    this._hasSafePos = true;
+  }
+
   // Floors only stop the player from above, so anyone inside rock (terrain streamed in late, a bad spawn or save)
   // would drop to the bottom of the world. Inside rock, the next surface overhead is a floor, not a ceiling.
   _escapeRock(meshes) {
@@ -226,7 +256,9 @@ export class Player {
       exit = above(this._surfacesAt(x + offset, z + offset, meshes, this._downDir));
       if (exit === Infinity || exit > above(this._surfacesAt(x + offset, z + offset, meshes, this._upDir)) - 0.05) return;
     }
-    this.position.y = exit;
+    // Straight up can mean the top of a hill above a cave, so go back to where the player last stood instead
+    if (exit - y > 2.5 && this._hasSafePos) this.position.copy(this._safePos);
+    else this.position.y = exit;
     this.velocity.set(0, 0, 0);
     this.isGrounded = true;
   }
@@ -250,6 +282,7 @@ export class Player {
   fireGrapple() {
     if (this.grappleCooldown > 0 || this.isGrappling || this.staminaExhausted) return false;
     if (!this._findGrappleTarget(this.grappleAnchor)) return false;
+    this.climber.release();
     this.isGrappling = true;
     this.isGrounded = false;
     this.grapplePitonMesh.position.copy(this.grappleAnchor);
@@ -298,7 +331,8 @@ export class Player {
 
   toggleFlashlight() {
     this.flashlightOn = !this.flashlightOn;
-    this.flashlight.intensity = this.flashlightOn ? 115 : 0;
+    const intensity = this.climber.active ? FLASHLIGHT_CLIMBING : FLASHLIGHT_INTENSITY;
+    this.flashlight.intensity = this.flashlightOn ? intensity : 0;
   }
 
   getSaveState() {
@@ -316,6 +350,11 @@ export class Player {
   loadSaveState(data) {
     if (!data) return;
     this.releaseGrapple(false);
+    this.climber.reset();
+    this.picks.reset();
+    this._jolt = 0;
+    this._offWall = false;
+    this._hasSafePos = false;
     this.position.set(data.x, data.y + 0.5, data.z);
     this.velocity.set(0, 0, 0);
     this.yaw = data.yaw ?? 0;
@@ -327,21 +366,22 @@ export class Player {
     this.lean = 0;
     this.leanOffset.set(0, 0, 0);
     this.flashlightOn = !!data.flashlightOn;
-    this.flashlight.intensity = this.flashlightOn ? 115 : 0;
+    this.flashlight.intensity = this.flashlightOn ? FLASHLIGHT_INTENSITY : 0;
     this.world.ensureChunksAround(this.position.x, this.position.z);
     this._syncCamera(0);
   }
 
   getVisibilityPoint() {
     return this._visPt.set(
-      this.position.x + this.leanOffset.x,
-      this.position.y + this.eyeHeight * 0.88 + this.leanOffset.y,
-      this.position.z + this.leanOffset.z
+      this.position.x + this.leanOffset.x + this.climber.head.x,
+      this.position.y + this.eyeHeight * 0.88 + this.leanOffset.y + this.climber.head.y,
+      this.position.z + this.leanOffset.z + this.climber.head.z
     );
   }
 
   _updateLean(dt, collisionMeshes) {
-    const targetLean = (this.keys.leanRight ? 1 : 0) - (this.keys.leanLeft ? 1 : 0);
+    // Not on a wall, where the head is already kept clear of the rock
+    const targetLean = this.climber.active ? 0 : (this.keys.leanRight ? 1 : 0) - (this.keys.leanLeft ? 1 : 0);
     this.lean += (targetLean - this.lean) * Math.min(1, dt * 11);
     if (Math.abs(this.lean) < 0.002 && targetLean === 0) this.lean = 0;
 
@@ -376,12 +416,12 @@ export class Player {
 
   _syncCamera(bobOffset) {
     this.camera.position.set(
-      this.position.x + this.leanOffset.x,
-      this.position.y + this.eyeHeight + bobOffset + this.leanOffset.y,
-      this.position.z + this.leanOffset.z
+      this.position.x + this.leanOffset.x + this.climber.head.x,
+      this.position.y + this.eyeHeight + bobOffset + this.leanOffset.y + this.climber.head.y,
+      this.position.z + this.leanOffset.z + this.climber.head.z
     );
-    const roll = -this.lean * 0.18;
-    this._euler.set(this.pitch, this.yaw, roll, 'YXZ');
+    const roll = -this.lean * 0.18 - this._jolt * this._joltSide * 0.02;
+    this._euler.set(this.pitch - this._jolt * 0.032, this.yaw, roll, 'YXZ');
     this.camera.quaternion.setFromEuler(this._euler);
   }
 
@@ -401,7 +441,11 @@ export class Player {
       this.staminaExhausted = false;
     }
 
-    const wantsSprint = this.keys.sprint && hasInput && !this.isCrouching && !this.staminaExhausted;
+    const climbing = this.climber.active;
+    // No rest between leaving a wall and landing, or hopping up it would be free
+    if (climbing) this._offWall = true;
+    else if (this.isGrounded) this._offWall = false;
+    const wantsSprint = this.keys.sprint && !climbing && hasInput && !this.isCrouching && !this.staminaExhausted;
     if (wantsSprint && this.stamina > 0.02) {
       this.isSprinting = true;
       if (this.speedBoostTimer <= 0) {
@@ -413,7 +457,7 @@ export class Player {
       }
     } else {
       this.isSprinting = false;
-      this.stamina = Math.min(1, this.stamina + dt * (hasInput ? 0.18 : 0.30));
+      if (!climbing && !this._offWall) this.stamina = Math.min(1, this.stamina + dt * (hasInput ? 0.18 : 0.30));
       if (this.staminaExhausted && this.stamina > 0.25) this.staminaExhausted = false;
     }
 
@@ -421,7 +465,80 @@ export class Player {
     const speed =
       (this.isCrouching ? CROUCH_SPEED : this.isSprinting ? SPRINT_SPEED : WALK_SPEED) * boostMult;
 
-    if (hasInput) {
+    const collisionMeshes = this.world.getCollisionMeshesNear(this.position.x, this.position.z);
+    if (this.grappleCooldown > 0) {
+      this.grappleCooldown = Math.max(0, this.grappleCooldown - dt);
+    }
+
+    // Check crosshair grapple target availability every 2nd frame for HUD reticle highlight
+    this._grappleScanTick++;
+    if (!this.isGrappling && (this._grappleScanTick & 1) === 0) {
+      this.grappleInRange = this.grappleCooldown <= 0 && !this.staminaExhausted && this._findGrappleTarget(this._grappleTargetTmp);
+    }
+
+    if (!this._updateClimb(dt, collisionMeshes, moveF, moveR, callbacks)) {
+      this._updateFreeMovement(dt, collisionMeshes, moveF, moveR, speed, callbacks);
+    }
+    if (this.isGrounded && ++this._safeTick % 10 === 0) this._rememberSafePos(collisionMeshes); // Before the bedrock fallback, which is no place to be sent back to
+    this._keepInWorld();
+
+    // Head-bob & footsteps
+    const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
+    let bobOffset = 0;
+    if (this.isGrounded && horizSpeed > 0.6) {
+      const bobFreq = this.isSprinting ? 13.5 : this.isCrouching ? 6.8 : 9.6;
+      const bobAmp = this.isSprinting ? 0.062 : this.isCrouching ? 0.024 : 0.04;
+      this.bobPhase += dt * bobFreq;
+      bobOffset = Math.sin(this.bobPhase) * bobAmp;
+
+      this.stepAccum += dt * horizSpeed;
+      const stride = this.isSprinting ? 2.6 : this.isCrouching ? 1.5 : 1.95;
+      if (this.stepAccum >= stride) {
+        this.stepAccum = 0;
+        if (callbacks?.onFootstep) {
+          callbacks.onFootstep(this.isCrouching ? 0.35 : this.isSprinting ? 1.0 : 0.65);
+        }
+      }
+    }
+
+    const boostFov = this.speedBoostTimer > 0 && this.isMoving ? 6 : 0;
+    const targetFov = (this.isSprinting ? 70 : this.isCrouching ? 59 : 64) + boostFov;
+    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
+      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 7);
+      this.camera.updateProjectionMatrix();
+    }
+
+    this._updateLean(dt, collisionMeshes);
+    this._syncCamera(bobOffset);
+    this._updateGrappleVisual();
+  }
+
+  // Returns true while the player is on a wall
+  _updateClimb(dt, meshes, moveF, moveR, callbacks) {
+    const { climber } = this;
+    climber.cooldown = Math.max(0, climber.cooldown - dt);
+    const rock = meshes.filter((m) => !m.isMesh); // Terrain only: towers are ordinary meshes
+    const stood = this.isGrounded;
+    const grabbed = !climber.active && moveF > 0 && climber.tryGrab(rock);
+    if (grabbed && stood) this._rememberSafePos(meshes);
+    const climbing = climber.active;
+    if (climbing) climber.update(dt, rock, moveF, moveR);
+    climber.updateHead(dt, rock);
+    this._jolt *= Math.exp(-dt * 8);
+    this.picks.update(dt, this, rock, (side) => {
+      this._jolt = 1;
+      this._joltSide = side;
+      callbacks?.onPick?.();
+    });
+    if (this.flashlightOn) {
+      const intensity = climbing ? FLASHLIGHT_CLIMBING : FLASHLIGHT_INTENSITY;
+      this.flashlight.intensity += (intensity - this.flashlight.intensity) * Math.min(1, dt * 6);
+    }
+    return climbing;
+  }
+
+  _updateFreeMovement(dt, collisionMeshes, moveF, moveR, speed, callbacks) {
+    if (moveF !== 0 || moveR !== 0) {
       const len = Math.hypot(moveF, moveR);
       moveF /= len;
       moveR /= len;
@@ -437,16 +554,6 @@ export class Player {
       const friction = this.isGrounded ? 11 : 1.2;
       this.velocity.x *= Math.max(0, 1 - friction * dt);
       this.velocity.z *= Math.max(0, 1 - friction * dt);
-    }
-
-    if (this.grappleCooldown > 0) {
-      this.grappleCooldown = Math.max(0, this.grappleCooldown - dt);
-    }
-
-    // Check crosshair grapple target availability every 2nd frame for HUD reticle highlight
-    this._grappleScanTick++;
-    if (!this.isGrappling && (this._grappleScanTick & 1) === 0) {
-      this.grappleInRange = this.grappleCooldown <= 0 && !this.staminaExhausted && this._findGrappleTarget(this._grappleTargetTmp);
     }
 
     if (this.isGrappling) {
@@ -493,7 +600,6 @@ export class Player {
     }
 
     // True 3D volumetric mesh + SDF collision (substepped so fast falls/sprints never tunnel through FrontSide faces!)
-    const collisionMeshes = this.world.getCollisionMeshesNear(this.position.x, this.position.z);
     const totalStepDist = Math.hypot(this.velocity.x * dt, this.velocity.y * dt, this.velocity.z * dt);
     const substeps = Math.max(1, Math.min(5, Math.ceil(totalStepDist / 0.42)));
     const subDt = dt / substeps;
@@ -575,7 +681,9 @@ export class Player {
 
     // Not while rising: floors do not catch the feet then, so they may dip into a slope for a moment
     if (!this.isGrounded && !this.isGrappling && this.velocity.y <= 0) this._escapeRock(collisionMeshes);
+  }
 
+  _keepInWorld() {
     // Safety bedrock floor fallback if chunk is still streaming in (below deepest -155m karst chasms)
     const bedrockY = getMacroElevation(this.position.x, this.position.z) - 165;
     if (this.position.y < bedrockY) {
@@ -587,35 +695,5 @@ export class Player {
     // World bounds
     this.position.x = Math.max(-WORLD_HALF_X + 750, Math.min(WORLD_HALF_X - 750, this.position.x));
     this.position.z = Math.max(-WORLD_HALF_Z + 800, Math.min(WORLD_HALF_Z - 450, this.position.z));
-
-    // Head-bob & footsteps
-    const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
-    let bobOffset = 0;
-    if (this.isGrounded && horizSpeed > 0.6) {
-      const bobFreq = this.isSprinting ? 13.5 : this.isCrouching ? 6.8 : 9.6;
-      const bobAmp = this.isSprinting ? 0.062 : this.isCrouching ? 0.024 : 0.04;
-      this.bobPhase += dt * bobFreq;
-      bobOffset = Math.sin(this.bobPhase) * bobAmp;
-
-      this.stepAccum += dt * horizSpeed;
-      const stride = this.isSprinting ? 2.6 : this.isCrouching ? 1.5 : 1.95;
-      if (this.stepAccum >= stride) {
-        this.stepAccum = 0;
-        if (callbacks?.onFootstep) {
-          callbacks.onFootstep(this.isCrouching ? 0.35 : this.isSprinting ? 1.0 : 0.65);
-        }
-      }
-    }
-
-    const boostFov = this.speedBoostTimer > 0 && this.isMoving ? 6 : 0;
-    const targetFov = (this.isSprinting ? 70 : this.isCrouching ? 59 : 64) + boostFov;
-    if (Math.abs(this.camera.fov - targetFov) > 0.05) {
-      this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 7);
-      this.camera.updateProjectionMatrix();
-    }
-
-    this._updateLean(dt, collisionMeshes);
-    this._syncCamera(bobOffset);
-    this._updateGrappleVisual();
   }
 }

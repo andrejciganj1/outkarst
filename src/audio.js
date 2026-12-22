@@ -10,6 +10,7 @@ export class DreadAudio {
     this.beamGain = null;
     this.beamOsc = null;
     this.windGain = null;
+    this.noiseBuf = null;
     this.heartbeatTimer = 0;
     this.initialized = false;
   }
@@ -52,6 +53,7 @@ export class DreadAudio {
     // 2. Desolate valley wind (filtered noise buffer)
     const bufLen = this.ctx.sampleRate * 3;
     const noiseBuf = this.ctx.createBuffer(1, bufLen, this.ctx.sampleRate);
+    this.noiseBuf = noiseBuf;
     const data = noiseBuf.getChannelData(0);
     for (let i = 0; i < bufLen; i++) {
       data[i] = Math.random() * 2 - 1;
@@ -110,6 +112,44 @@ export class DreadAudio {
     g.connect(this.master);
     osc.start(now);
     osc.stop(now + 0.1);
+  }
+
+  // A climbing pick driven into rock: a deep thud, the crack of stone, a short ring of steel and falling grit
+  playPick() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    const pitch = 0.9 + Math.random() * 0.2;
+    const fade = (volume, at, length) => {
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(volume, at);
+      g.gain.exponentialRampToValueAtTime(0.0005, at + length);
+      g.connect(this.master);
+      return g;
+    };
+    for (const [type, from, to, volume, length] of [
+      ['sine', 125, 38, 0.42, 0.24],
+      ['triangle', 1750, 1690, 0.018, 0.2],
+      ['triangle', 2890, 2800, 0.01, 0.13],
+    ]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(from * pitch, now);
+      osc.frequency.exponentialRampToValueAtTime(to * pitch, now + length);
+      osc.connect(fade(volume, now, length));
+      osc.start(now);
+      osc.stop(now + length + 0.01);
+    }
+    for (const [delay, frequency, volume, length] of [[0, 950, 0.3, 0.09], [0.09, 2600, 0.035, 0.28]]) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuf;
+      const band = this.ctx.createBiquadFilter();
+      band.type = 'bandpass';
+      band.frequency.value = frequency * pitch;
+      band.Q.value = 0.8;
+      noise.connect(band);
+      band.connect(fade(volume, now + delay, length));
+      noise.start(now + delay, Math.random() * 2, length + 0.01);
+    }
   }
 
   playHeartbeat(intensity) {

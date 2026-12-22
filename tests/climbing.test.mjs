@@ -1,0 +1,97 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as THREE from 'three/webgpu';
+import { ChunkCollider } from '../src/collision.js';
+import { buildCollisionChunks, CHUNK_WORLD_SIZE } from '../src/terrainMath.js';
+
+globalThis.window ??= { addEventListener() {} };
+globalThis.document ??= { pointerLockElement: null };
+const { Player } = await import('../src/player.js');
+const { climbCost } = await import('../src/climbing.js');
+
+// The real player on real terrain, holding forward (degrees of yaw) until they stand on a ledge or let go
+function climb(x, y, z, yaw, { staminaAtGrab = null, seconds = 20, onWall = null, onFrame = null } = {}) {
+  const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
+  const rock = buildCollisionChunks(cx - 1, cz - 1, 3)
+    .filter((c) => c.positions).map((c) => new ChunkCollider(c.cx, c.cz, c.positions));
+  const world = { getCollisionMeshesNear: () => rock.slice(), ensureChunksAround() {} };
+  const player = new Player(new THREE.PerspectiveCamera(), world, new THREE.Scene(), { x, y, z, yaw: yaw * Math.PI / 180 });
+  player.keys.forward = true;
+  let climbed = false, top = y, picks = 0, maxPickDistance = 0;
+  for (let f = 0; f < seconds * 60; f++) {
+    player.update(1 / 60, { onPick: () => picks++ });
+    if (player.climber.active) maxPickDistance = Math.max(maxPickDistance, ...player.picks.hands.filter((h) => h.mesh.visible).map((h) => h.mesh.position.distanceTo(player.position)));
+    top = Math.max(top, player.position.y);
+    onFrame?.(player, rock);
+    if (player.climber.active) {
+      if (!climbed && staminaAtGrab !== null) player.stamina = staminaAtGrab;
+      climbed = true;
+      onWall?.(player);
+    } else if (climbed && (!onWall || player.isGrounded)) break;
+  }
+  return { player, climbed, rise: top - y, picks, maxPickDistance };
+}
+
+const WALL = [-3100.5, 488, 915.4, 141]; // 14m high
+
+test('holding forward against a wall climbs it and ends standing on the ledge', () => {
+  const { player, climbed, rise } = climb(...WALL);
+  assert.ok(climbed);
+  assert.ok(player.isGrounded, 'should stand on the ledge');
+  assert.ok(rise > 9, `rose ${rise.toFixed(1)}m`);
+  assert.ok(player.stamina < 0.8, 'climbing costs stamina');
+});
+
+test('the picks keep up with the climb and are put away after it', () => {
+  const { player, rise, picks, maxPickDistance } = climb(...WALL);
+  assert.ok(picks > rise / 2, `${picks} placements over ${rise.toFixed(1)}m`);
+  assert.ok(maxPickDistance < 3.5, `a pick was left ${maxPickDistance.toFixed(1)}m away`);
+  player.keys.forward = false;
+  for (let f = 0; f < 30; f++) player.update(1 / 60);
+  assert.ok(player.picks.hands.every((h) => !h.mesh.visible));
+});
+
+test('running out of stamina lets go of the wall', () => {
+  const { player, climbed, rise } = climb(...WALL, { staminaAtGrab: 0.2 });
+  assert.ok(climbed);
+  assert.ok(player.staminaExhausted && !player.climber.active);
+  assert.ok(rise < 8, `rose ${rise.toFixed(1)}m`);
+});
+
+test('the camera stays out of the rock when climbing into an overhang', () => {
+  const ray = new THREE.Raycaster(), chest = new THREE.Vector3(), dir = new THREE.Vector3();
+  let frames = 0, through = 0;
+  climb(-135.1, 867, 10340.6, 11, { onFrame: ({ climber, position, camera }, rock) => {
+    if (!climber.active) return;
+    frames++;
+    chest.copy(position).y += 0.7;
+    dir.copy(camera.position).sub(chest);
+    ray.far = dir.length() + 0.3;
+    ray.set(chest, dir.normalize());
+    if (ray.intersectObjects(rock, false).length > 0) through++;
+  } });
+  assert.ok(frames > 30, 'should climb');
+  assert.equal(through, 0);
+});
+
+test('hopping up a wall is not a way around stamina', () => {
+  const { player, rise } = climb(...WALL, { staminaAtGrab: 0.5, onWall: (p) => { p.keys.jump = true; } });
+  assert.ok(player.stamina < 0.3 && rise < 12, `rose ${rise.toFixed(1)}m with ${player.stamina.toFixed(2)} left`);
+});
+
+test('the grappling hook recovers while climbing', () => {
+  let frames = 0;
+  climb(...WALL, { onWall: (p) => {
+    if (frames++ === 0) p.grappleCooldown = 0.4;
+    if (frames === 40) assert.equal(p.grappleCooldown, 0);
+  } });
+  assert.ok(frames >= 40);
+});
+
+test('leaning rock is cheaper to climb than a vertical wall, overhangs dearer', () => {
+  assert.equal(climbCost(0), 1);
+  assert.ok(climbCost(0.3) < 0.7 && climbCost(0.6) < climbCost(0.3));
+  assert.equal(climbCost(-0.1), 1);
+  assert.ok(climbCost(-0.5) > 1.5 && climbCost(-0.5) < climbCost(-0.9));
+  assert.equal(climbCost(-1), 3);
+});

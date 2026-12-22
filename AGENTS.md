@@ -11,6 +11,7 @@ Guide for AI coding agents working in this repository.
 ```bash
 npm run dev      # Vite dev server (port 5173)
 npm run check    # ESLint + unit tests + production build (~5s). Run before every commit; CI runs the same.
+npm run pits     # Searches the map for pits a player cannot climb out of (~40s). Run after changing terrain or climbing.
 npm run verify   # Live WebGPU check in headless Chrome (~70s): errors, CPU/GPU parity, frame cost, screenshots
 ```
 
@@ -37,6 +38,8 @@ npm run verify   # Live WebGPU check in headless Chrome (~70s): errors, CPU/GPU 
     - `Ring 3`: `128×52×128` (`140m` voxels, ~17.8 km diameter, skips Ring 2 hole).
   - `volumetricWorld.js`: Combines `GPUClipmapTerrain`, a TSL `macroMesh` far horizon (`7.8 km -> 9.2 km` fade), crystals, Speed Surge buffs, the Sanctum, and the collision lookups.
 - `src/terrainMaterial.js` — Terrain look: per-pixel rock relief, cracks and grit, smoothed shading normals, faint cave light. The vertex `color` attribute is not a plain colour: x is a packed colour, yzw the smooth normal (written by `emitQuad`). Region colours come from `regionTint`, which exists in both `terrainMath.js` and `gpuTerrain.js`.
+- `src/climbing.js` — Free climbing on terrain (hold `W` at a steep wall): 30m of vertical wall per stamina bar, down to 0.3x the cost on leaning rock and rising to 3x on roofs (`climbCost`), `Space` jumps off, `C` lets go, ledges are pulled onto. Towers are not climbable. `updateHead` keeps the camera about 0.55m from rock while climbing (so leaning is off on a wall), or it would show the inside of overhangs.
+- `src/picks.js` — The two climbing picks: each is planted at a raycast point on the rock and stays there while the player climbs past; `pace` drives the climbing speed (slow while a pick swings, a pull after each hit), and `onPick` jolts the camera and plays the sound.
 - `src/player.js` — First-person controller with a short hop, 85m Grappling Hook (LMB, Space vaults), `Q`/`E` lean-peek, sprint/stamina, Speed Surge buff, flashlight, and substepped mesh collision (swept downward floor raycast + dual-height waist/eye horizontal raycasts + ceiling raycast).
 - `src/watcher.js` — **The Arbiter** (floating inverted obsidian pylon + Astral Prism octahedron + 3 gyroscopic rings + TSL Fresnel searchlight cone + continuous angular turning + 3D volumetric LOS).
 - `src/towers.js` — 28 climbable Laser Sentinel Towers (shared geometries, 4-sided spiral ramps, spatial collision registration, thin predictive+spread lasers, `G`/LMB disable).
@@ -55,7 +58,7 @@ npm run verify   # Live WebGPU check in headless Chrome (~70s): errors, CPU/GPU 
   - Avoid `scene.fogNode` referencing `positionWorld` (breaks `Sprite`/`Points` shader compile in r170); use `THREE.FogExp2`.
   - `three/addons/tsl/display/BloomNode.js` in r170 imports `PostProcessingUtils` from `'three'` instead of `'three/webgpu'` (causes duplicate-module black screen in Vite dev unless Three.js is upgraded).
 - **Collision grounding needs neighbours**: `buildCollisionChunks` samples a one-chunk margin (`GROUNDING_MARGIN`) so rock anchored in the next chunk stays solid, and both CPU and GPU treat rock leaving the sampled area as anchored. Keep the two in step, including the Ring 0 spread pass count: fixed scenes can look perfect while other places are 40% wrong, so use `npm run verify -- survey` (fails above 0.5%, ignoring differences of up to 24 vertices, which are rounding).
-- **Heights**: `findTopSurfaceY` is an estimate (usually within 1-2m, sometimes off by more where rock was pruned). Anything the player stands on or starts from must use collision (`_snapToFloor`). `_escapeRock` lifts a player out of solid rock.
+- **Heights**: `findTopSurfaceY` is an estimate (usually within 1-2m, sometimes off by more where rock was pruned). Anything the player stands on or starts from must use collision (`_snapToFloor`). `_escapeRock` gets a player out of solid rock: back to where they last stood, or straight up if that is unknown or close.
 - **Changing the world is a breaking change**: saves hold absolute coordinates. A golden-hash test guards the density field; if the change is deliberate, update the hash and bump `SAVE_KEY`.
 - **Debug URL Spawn & 1m Calibration Cube**: Use `?x=<x>&y=<y>&z=<z>&yaw=<deg>&pitch=<deg>&autostart=1` (or `?pos=x,y,z` / omit `y` for surface auto-place) to spawn directly at any bug coordinate without overwriting `localStorage` saves. Add `&box=1` for a magenta **1m calibration cube** raycasted onto the CPU collision floor 4.5m ahead — if the cube floats above or sinks into the visual terrain, CPU collision and GPU terrain have diverged.
 - **GitHub Pages compatibility**: Keep `base: './'` in `vite.config.js` and relative links (`./index.html`) so both root and `/<repo>/` subpath hosting work cleanly.
