@@ -69,8 +69,8 @@ const at = (chunk) => (chunk + 0.5) * CHUNK_WORLD_SIZE;
 test('chunks dropped from the queue are requested again', () => {
   const workers = fakeWorkers();
   const cache = new CollisionCache(workers.create);
-  cache.update(at(0), at(0)); // 2 jobs start, 7 wait
-  cache.update(at(5), at(0)); // the 7 waiting are dropped
+  cache.update(at(0), at(0)); // 3 jobs start, 6 wait
+  cache.update(at(5), at(0)); // the 6 waiting are dropped
   cache.update(at(0), at(0));
   workers.finishAll();
   assert.equal(cache.meshesNear(at(0), at(0)).length, 9);

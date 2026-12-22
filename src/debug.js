@@ -100,27 +100,36 @@ function liveParity({ world, player }, tolerance) {
 }
 
 // Places where collision and visible terrain once disagreed; always surveyed first
-const PAST_MISMATCHES = [[-2889, -7598], [4085, 4355], [4244, 3701], [-4015, -2145], [-3245, -6545], [1580, -1153]];
+const PAST_MISMATCHES = [
+  [-2889, -7598], [4085, 4355], [4244, 3701], [-4015, -2145], [-3245, -6545], [1580, -1153],
+  [5485, 838], [5420, 695], [-2980, 7400], [5319, -2460], [-5649, 6180], [3811, -4097], [-261, -3722], [1867, -8351],
+];
 
 // Compares one worker-style chunk at each of n places: past mismatches, then seeded random ones across the world
-async function survey(world, n, seed = 1) {
-  const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+// Places are numbered so that long surveys can run in batches (from..to).
+async function survey(world, from, to, seed) {
+  const random = (i) => {
+    let h = Math.imul(i + 1, 374761393) + Math.imul(seed, 668265263);
+    h = Math.imul(h ^ (h >>> 15), 0x2c1b3c6d);
+    h = Math.imul(h ^ (h >>> 12), 0x297a2d39);
+    return ((h ^ (h >>> 15)) >>> 0) / 4294967296;
+  };
   const { update } = world;
   world.update = () => {}; // keep the game loop from moving the terrain back between steps
-  const mismatches = [];
+  const places = [];
   try {
-    for (let i = 0; i < n; i++) {
-      const [x, z] = PAST_MISMATCHES[i] ?? [(rnd() - 0.5) * 11600, -10000 + rnd() * 20400];
+    for (let i = from; i < to; i++) {
+      const [x, z] = PAST_MISMATCHES[i] ?? [(random(2 * i) - 0.5) * 11600, -10000 + random(2 * i + 1) * 20400];
       const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
       world.gpuTerrain.update(x, z);
       const [{ positions }] = buildCollisionChunks(cx, cz);
       const r = await compareWithGpu(world, positions ? [positions] : [], chunkBox(cx, cz, 1));
-      mismatches.push({ x: Math.round(x), z: Math.round(z), pct: Math.max(r.cpuOnlyPct, r.gpuOnlyPct), missed: r.missed });
+      places.push({ x: Math.round(x), z: Math.round(z), pct: Math.max(r.cpuOnlyPct, r.gpuOnlyPct), missed: r.missed });
     }
   } finally {
     world.update = update;
   }
-  return mismatches.sort((a, b) => b.pct - a.pct);
+  return places;
 }
 
 // Median/p95 of main-thread work per frame and of frame intervals, sampled over n frames.
@@ -148,7 +157,7 @@ export function installDebugHandle(refs) {
   // Assign onto refs (not a spread) so live getters such as gameState keep working
   window.__outkarst = Object.assign(refs, {
     parity: (tolerance) => liveParity(refs, tolerance),
-    survey: (n, seed) => survey(refs.world, n, seed),
+    survey: (from, to, seed) => survey(refs.world, from, to, seed),
     frameStats: (n) => frameStats(refs.perf, n),
   });
 }

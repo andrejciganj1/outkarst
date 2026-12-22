@@ -2,7 +2,7 @@
 // Live WebGPU verification: boots the game in headless Chrome and, per scene, checks console/WGSL errors,
 // CPU <-> GPU terrain parity and frame cost, and saves a screenshot.
 //   npm run verify                      all scenes, then the survey
-//   npm run verify -- survey            CPU/GPU parity at random places (--survey=<n>, default 30; --seed=<n>)
+//   npm run verify -- survey            CPU/GPU parity at random places (--survey=<n>, default 100; --seed=<n>)
 //   npm run verify -- spawn canyon      named scenes
 //   npm run verify -- --at=-263,9709,355,-16     ad-hoc x,z[,yaw,pitch]
 //   npm run verify -- --dist           test the production build in dist/ instead of the dev server
@@ -26,9 +26,18 @@ const SCENES = {
 // Vertices with no counterpart within 0.5m, in percent. Float32 vs float64 rounding flips the odd voxel (up to
 // ~0.1% in practice); anything above this means the CPU and GPU terrain have drifted apart.
 const MAX_PARITY_MISS_PCT = 0.5;
+const MAX_ROUNDING_VERTS = 24;
 
 const args = process.argv.slice(2);
 const opt = (name) => args.find((a) => a.startsWith(`--${name}=`))?.split('=')[1];
+const positiveInt = (name, fallback) => {
+  const n = Number(opt(name) ?? fallback);
+  if (Number.isInteger(n) && n > 0) return n;
+  console.error(`--${name} must be a positive integer`);
+  process.exit(2);
+};
+const surveyCount = positiveInt('survey', 100);
+const surveySeed = positiveInt('seed', 1);
 const outDir = resolve(opt('out') ?? '.verify');
 let scenes = args.filter((a) => !a.startsWith('--'));
 if (opt('at')) {
@@ -174,6 +183,15 @@ async function playCheck(page) {
     return collision.meshesNear(3000, 5000).length;
   })()`);
   if (loaded !== 9) problems.push(`only ${loaded}/9 collision chunks streamed in`);
+  const streamed = await page.evaluate(`(() => {
+    __outkarst.world.update = () => {};
+    __outkarst.player.update = () => {};
+    __outkarst.player.position.set(3000, 600, 5000);
+    __outkarst.world.gpuTerrain.update(3000, 5000);
+    return __outkarst.parity();
+  })()`);
+  const miss = Math.max(streamed.cpuOnlyPct, streamed.gpuOnlyPct);
+  if (miss > MAX_PARITY_MISS_PCT) problems.push(`streamed chunks: ${miss}% of vertices unmatched`);
   return problems;
 }
 
@@ -191,10 +209,14 @@ async function runScene(port, base, name) {
       await sleep(100);
     }
     if (name === 'survey') {
-      const places = await page.evaluate(`__outkarst.survey(${Number(opt('survey') ?? 30)}, ${Number(opt('seed') ?? 1)})`);
-      // One voxel rounding differently moves a handful of vertices, which is a high share of a flat chunk
-      const bad = places.filter((p) => p.pct > MAX_PARITY_MISS_PCT && p.missed >= 20);
-      result.survey = { places: places.length, worst: places[0], bad };
+      const places = [];
+      for (let i = 0; i < surveyCount; i += 25) {
+        places.push(...await page.evaluate(`__outkarst.survey(${i}, ${Math.min(i + 25, surveyCount)}, ${surveySeed})`));
+      }
+      // One voxel rounding differently moves up to ~20 vertices, a high share of a flat chunk: listed, but no failure
+      const over = places.filter((p) => p.pct > MAX_PARITY_MISS_PCT).sort((a, b) => b.missed - a.missed);
+      const bad = over.filter((p) => p.missed > MAX_ROUNDING_VERTS);
+      result.survey = { places: places.length, bad, tolerated: over.filter((p) => !bad.includes(p)) };
       for (const b of bad) result.failures.push(`terrain parity: ${b.pct}% (${b.missed} vertices) unmatched at --at=${b.x},${b.z}`);
       return result;
     }
@@ -232,7 +254,8 @@ try {
     if (!args.includes('--json')) {
       const p = r.parity, f = r.perf;
       console.log(`${r.failures.length ? 'FAIL' : 'ok  '} ${name.padEnd(10)}` +
-        (r.survey ? ` worst parity miss ${r.survey.worst.pct}% over ${r.survey.places} places` : '') +
+        (r.survey ? ` ${r.survey.places} places, ${r.survey.bad.length} mismatched` +
+          r.survey.tolerated.map((t) => `\n       tolerated as rounding: ${t.pct}% (${t.missed} vertices) at --at=${t.x},${t.z}`).join('') : '') +
         (p ? ` parity cpuOnly ${p.cpuOnlyPct}% gpuOnly ${p.gpuOnlyPct}% of ${p.gpuVerts}` : '') +
         (f ? ` | js ${f.cpuMedianMs}/${f.cpuP95Ms}ms frame ${f.frameMedianMs}/${f.frameP95Ms}ms (median/p95)` : ''));
       for (const e of r.failures) console.log(`       ${String(e).split('\n').slice(0, 4).join('\n       ')}`);

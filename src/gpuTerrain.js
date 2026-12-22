@@ -402,7 +402,7 @@ fn pruneBtoA(@builtin(global_invocation_id) gid: vec3<u32>) {
   densityA[idx] = select(d, -0.45, thinAxis || nCount <= 2u);
 }
 
-// Pass 2C: Seed Grounding from Bedrock + Upward Column Sweep (grounds 90% of cliffs in 0.05ms!)
+// Pass 2C: Seed Grounding from Bedrock and the ring border (the spread pass sweeps it up the columns)
 @compute @workgroup_size(8, 8, 1)
 fn seedGroundColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gx = params.dims.x;
@@ -417,16 +417,11 @@ fn seedGroundColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let yStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
   // Rock leaving the ring counts as anchored: whatever holds it up is out of sight (CPU collision does the same)
   let onBorder = gid.x == 0u || gid.y == 0u || gid.x == gx - 1u || gid.y == gz - 1u;
-  var connected = true;
   for (var iy = 0u; iy < gy; iy = iy + 1u) {
     let idx = colBase + iy * sy;
     let localY = ${LOCAL_Y_MIN.toFixed(1)} + f32(iy) * yStep;
-    if (densityA[idx] > 0.0 && (connected || onBorder)) {
-      grounded[idx] = 1u;
-    } else {
-      grounded[idx] = 0u;
-      if (localY > karstFloor + 14.0) { connected = false; }
-    }
+    let isSeed = localY <= karstFloor + 14.0 || onBorder;
+    grounded[idx] = select(0u, 1u, densityA[idx] > 0.0 && isSeed);
   }
 }
 
@@ -855,7 +850,7 @@ export class GPUClipmapTerrain {
     pass.setPipeline(this.pipeSeedGnd);
     pass.dispatchWorkgroups(wx2, wz2, 1);
     pass.setPipeline(this.pipeSprdGnd);
-    // Ring 0 must reach everything the CPU flood fill reaches: 64 passes left mismatches, 128 none (npm run verify -- survey)
+    // Ring 0 must reach everything the CPU flood fill reaches: 64 passes visibly left mismatches, more than 128 changed nothing (npm run verify -- survey)
     const spreadIters = ring.index === 0 ? 128 : 32;
     for (let it = 0; it < spreadIters; it++) {
       pass.dispatchWorkgroups(wx2, wz2, 1);

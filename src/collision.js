@@ -123,7 +123,8 @@ const createChunkWorker = () => new Worker(new URL('./chunkWorker.js', import.me
 
 // Keeps the 3x3 collision chunks around the player loaded, streaming new ones from Web Workers.
 export class CollisionCache {
-  constructor(createWorker = createChunkWorker, workerCount = 2) {
+  // Three workers: walking straight into a new chunk needs three chunks (~0.6s each) before the player gets there
+  constructor(createWorker = createChunkWorker, workerCount = 3) {
     this.chunks = new Map(); // "cx,cz" -> { cx, cz, mesh } (mesh is null for an empty chunk)
     this.inFlight = new Set(); // keys a worker is building right now
     this.pending = []; // wanted chunks not yet handed to a worker; replaced whenever the player changes chunk

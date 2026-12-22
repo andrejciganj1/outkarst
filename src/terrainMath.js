@@ -464,8 +464,9 @@ let _vertIdxBuf = new Int32Array(0);
 const _cornerVals = new Float32Array(8);
 
 // Extra voxels sampled around the requested chunks so grounding can tell rock anchored next door from floating
-// rock. Without it, collision and visible terrain disagree. Checked at random places by `npm run verify -- survey`.
-export const GROUNDING_MARGIN = CELLS_XZ;
+// rock. Too small, and collision and visible terrain disagree (22 voxels failed at about 1 place in 100). Larger
+// margins slow down loading. Checked at random places by `npm run verify -- survey`.
+export const GROUNDING_MARGIN = 2 * CELLS_XZ;
 
 // Builds the invisible CPU collision proxy for n x n chunks starting at (cx, cz), aligned 1:1 to GPU Ring 0's
 // terrain-following 5m localY lattice. Returns [{ cx, cz, positions }]; positions is null for an empty chunk.
