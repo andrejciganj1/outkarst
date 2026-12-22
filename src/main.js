@@ -593,6 +593,7 @@ function animate() {
     runTime += dt;
     player.update(dt, {
       onFootstep: (vol) => audio.playFootstep(vol),
+      onPick: () => audio.playPick(),
       onGrappleRelease: () => audio.playGrappleRelease(),
     });
     watcher.update(dt, elapsed, player, {
