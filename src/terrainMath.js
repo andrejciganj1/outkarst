@@ -163,6 +163,19 @@ export function getMacroElevation(x, z) {
   return Math.max(10, macro);
 }
 
+// Rock colour regions along Z (colour only, no effect on shape). Borders wander and fade instead of being straight
+// lines. Shared with shadeColor in gpuTerrain.js.
+export const REGIONS = { WARM_MIN: 1500, WARM_MAX: 6800, ASH_MAX: -4000, FADE: 520, WANDER: 1500 };
+
+export function regionTint(x, z) {
+  const { WARM_MIN, WARM_MAX, ASH_MAX, FADE, WANDER } = REGIONS;
+  const zw = z + fbm2(x * 0.0011 + 21.3, z * 0.0011 - 6.1, 3) * WANDER;
+  return {
+    warm: smoothstep(WARM_MIN - FADE, WARM_MIN + FADE, zw) * (1 - smoothstep(WARM_MAX - FADE, WARM_MAX + FADE, zw)),
+    ash: 1 - smoothstep(ASH_MAX - FADE, ASH_MAX + FADE, zw),
+  };
+}
+
 export function getVerticalityFactor(x, z) {
   const rSanctum = Math.hypot(x - SANCTUM_X, z - SANCTUM_Z);
   const t = smoothstep(550, 8800, rSanctum);
@@ -348,36 +361,20 @@ export function sampleWorldDensity(x, y, z) {
   return sampleWorldDensityWithColumn(x, y, z, sampleColumnContext(x, z));
 }
 
+// Top of the rock that stands solid all the way up from bedrock, read off the same 5m lattice as the meshes.
+// Pruning and slopes can still move the real mesh a little; use collision where an exact floor matters.
 export function findTopSurfaceY(x, z) {
   const col = sampleColumnContext(x, z);
-  const macroY = col.macroY;
-  const startLy = col.localCeiling + 12;
-  const endLy = col.karstFloor + 6;
-  for (let ly = startLy; ly >= endLy; ly -= 3.5) {
-    const yTest = macroY + ly;
-    if (
-      sampleWorldDensityWithColumn(x, yTest, z, col, false) > 0 &&
-      sampleWorldDensityWithColumn(x, yTest - 6.0, z, col, false) > 0
-    ) {
-      let grounded = true;
-      const floorCheckY = macroY + col.karstFloor + 8;
-      for (let sy = yTest - 10; sy >= floorCheckY; sy -= 12) {
-        if (sampleWorldDensityWithColumn(x, sy, z, col, false) <= 0) {
-          grounded = false;
-          break;
-        }
-      }
-      if (!grounded) continue;
-
-      let y = yTest;
-      const maxY = macroY + col.localCeiling + 20;
-      while (sampleWorldDensityWithColumn(x, y + 0.7, z, col, false) > 0 && y < maxY) {
-        y += 0.7;
-      }
-      return y + 0.35;
-    }
+  const { LOCAL_Y_MIN } = TERRAIN_CFG;
+  const at = (ly) => sampleWorldDensityWithColumn(x, col.macroY + ly, z, col);
+  let ly = LOCAL_Y_MIN + Math.floor((col.karstFloor - LOCAL_Y_MIN) / VOXEL_SIZE) * VOXEL_SIZE;
+  let d = at(ly);
+  for (;;) {
+    const above = at(ly + VOXEL_SIZE);
+    if (above <= 0) return col.macroY + ly + VOXEL_SIZE * Math.max(0, d / (d - above));
+    ly += VOXEL_SIZE;
+    d = above;
   }
-  return macroY + col.karstFloor + 12;
 }
 
 export function raymarchWorldDensity(origin, dir, nearDist, farDist, outPoint = null) {

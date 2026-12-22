@@ -3,18 +3,13 @@ import {
   uniform,
   attribute,
   positionLocal,
-  positionWorld,
-  vertexColor,
   vec3,
-  float,
-  sin,
-  cos,
   length,
   smoothstep,
   mix,
-  clamp,
 } from 'three/tsl';
 import { GPUClipmapTerrain } from './gpuTerrain.js';
+import { createTerrainMaterial } from './terrainMaterial.js';
 import { CollisionCache } from './collision.js';
 import {
   WORLD_HALF_X,
@@ -30,6 +25,7 @@ import {
   findTopSurfaceY,
   raymarchWorldDensity,
   estimateApproxSurfaceY,
+  regionTint,
 } from './terrainMath.js';
 
 export {
@@ -68,28 +64,7 @@ export function buildVolumetricWorld(scene, renderer) {
   // 1. 4-Ring GPU-Resident Clipmap 3D Terrain (0m -> 17.8 km diameter in 4 drawIndirect calls!)
   const uPlayerPos = uniform(new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z));
 
-  // TSL Procedural Rock Micro-Detail: stratified mineral grain (fades smoothly with distance -> zero moire!)
-  const distToCam = length(positionWorld.xz.sub(uPlayerPos.xz));
-  const detailFade = float(1.0).sub(smoothstep(110.0, 480.0, distToCam));
-  const strataWave = sin(
-    positionWorld.y.mul(0.82).add(
-      sin(positionWorld.x.mul(0.038).add(positionWorld.z.mul(0.031))).mul(2.4)
-    )
-  );
-  const microGrain = sin(positionWorld.x.mul(0.71).add(positionWorld.z.mul(0.53)))
-    .mul(cos(positionWorld.z.mul(0.67).sub(positionWorld.y.mul(0.49))));
-  const detailMod = float(1.0).add(strataWave.mul(0.065).add(microGrain.mul(0.055)).mul(detailFade));
-
-  const terrainMat = new THREE.MeshStandardNodeMaterial({
-    vertexColors: false,
-    roughness: 0.92,
-    metalness: 0.05,
-    flatShading: true,
-    side: THREE.FrontSide,
-  });
-  terrainMat.colorNode = vertexColor().rgb.mul(detailMod);
-  terrainMat.roughnessNode = clamp(float(0.88).add(microGrain.mul(0.10).mul(detailFade)), 0.74, 0.98);
-
+  const terrainMat = createTerrainMaterial();
   const gpuTerrain = new GPUClipmapTerrain(renderer, scene, terrainMat);
 
   // 2. Far-Range Continental Horizon Mesh (~8.8km -> 20km) using pure TSL NodeMaterial
@@ -111,8 +86,8 @@ export function buildVolumetricWorld(scene, renderer) {
       const yNorm = Math.max(0, Math.min(1, approxY / 1020));
       const relief = Math.max(0, Math.min(1, (approxY - macroY) / 160));
       cTmp.lerpColors(_cDeep, _cFloor, Math.min(1, yNorm * 0.72 + relief * 0.35));
-      if (z > 1500 && z < 6800) cTmp.lerp(_cWarm, 0.45);
-      else if (z < -4000) cTmp.lerp(_cAsh, 0.50);
+      const { warm, ash } = regionTint(x, z);
+      cTmp.lerp(_cWarm, 0.45 * warm).lerp(_cAsh, 0.50 * ash);
       cols[i * 3] = cTmp.r;
       cols[i * 3 + 1] = cTmp.g;
       cols[i * 3 + 2] = cTmp.b;

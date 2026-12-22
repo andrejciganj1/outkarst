@@ -1,4 +1,5 @@
 import { getMacroElevation, SANCTUM_POS } from './volumetricWorld.js';
+import { regionTint } from './terrainMath.js';
 import { EYE_POS, WATCHER_REACH } from './watcher.js';
 
 const MAP_WORLD_X = 14000;
@@ -105,19 +106,11 @@ export class ShadowMinimap {
         const elev = Math.max(0, Math.min(1, hCenter / 920));
         let r, g, b;
         if (!inReach) {
-          if (wz > 6200) {
-            r = 28 + elev * 48;
-            g = 34 + elev * 52;
-            b = 48 + elev * 58;
-          } else if (wz > 1800) {
-            r = 58 + elev * 64;
-            g = 36 + elev * 38;
-            b = 28 + elev * 28;
-          } else {
-            r = 26 + elev * 40;
-            g = 30 + elev * 42;
-            b = 40 + elev * 48;
-          }
+          // Same wandering region borders as the terrain itself
+          const { warm } = regionTint(wx, wz);
+          r = 27 + 31 * warm + elev * (44 + 20 * warm);
+          g = 32 + 4 * warm + elev * (47 - 9 * warm);
+          b = 44 - 16 * warm + elev * (53 - 25 * warm);
         } else if (inShadow) {
           r = 12 + elev * 18;
           g = 17 + elev * 22;
