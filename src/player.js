@@ -116,6 +116,7 @@ export class Player {
     this.picks = new ClimbingPicks(scene);
     this._jolt = 0; // Camera kick from a pick hitting rock, 1 fading to 0
     this._joltSide = 1;
+    this._offWall = false;
     this._safePos = new THREE.Vector3();
     this._hasSafePos = false;
     this._safeTick = 0;
@@ -205,6 +206,8 @@ export class Player {
     this.grappleCooldown = 0;
     this.climber.reset();
     this.picks.reset();
+    this._jolt = 0;
+    this._offWall = false;
     this._hasSafePos = false;
     this.world.ensureChunksAround(this.position.x, this.position.z);
     if (!hasCustom || !Number.isFinite(customSpawn.y)) this._snapToFloor();
@@ -329,7 +332,8 @@ export class Player {
 
   toggleFlashlight() {
     this.flashlightOn = !this.flashlightOn;
-    this.flashlight.intensity = this.flashlightOn ? FLASHLIGHT_INTENSITY : 0;
+    const intensity = this.climber.active ? FLASHLIGHT_CLIMBING : FLASHLIGHT_INTENSITY;
+    this.flashlight.intensity = this.flashlightOn ? intensity : 0;
   }
 
   getSaveState() {
@@ -349,6 +353,8 @@ export class Player {
     this.releaseGrapple(false);
     this.climber.reset();
     this.picks.reset();
+    this._jolt = 0;
+    this._offWall = false;
     this._hasSafePos = false;
     this.position.set(data.x, data.y + 0.5, data.z);
     this.velocity.set(0, 0, 0);
@@ -436,6 +442,9 @@ export class Player {
     }
 
     const climbing = this.climber.active;
+    // No rest between leaving a wall and landing, or hopping up it would be free
+    if (climbing) this._offWall = true;
+    else if (this.isGrounded) this._offWall = false;
     const wantsSprint = this.keys.sprint && !climbing && hasInput && !this.isCrouching && !this.staminaExhausted;
     if (wantsSprint && this.stamina > 0.02) {
       this.isSprinting = true;
@@ -448,7 +457,7 @@ export class Player {
       }
     } else {
       this.isSprinting = false;
-      if (!climbing) this.stamina = Math.min(1, this.stamina + dt * (hasInput ? 0.18 : 0.30));
+      if (!climbing && !this._offWall) this.stamina = Math.min(1, this.stamina + dt * (hasInput ? 0.18 : 0.30));
       if (this.staminaExhausted && this.stamina > 0.25) this.staminaExhausted = false;
     }
 
@@ -457,11 +466,21 @@ export class Player {
       (this.isCrouching ? CROUCH_SPEED : this.isSprinting ? SPRINT_SPEED : WALK_SPEED) * boostMult;
 
     const collisionMeshes = this.world.getCollisionMeshesNear(this.position.x, this.position.z);
+    if (this.grappleCooldown > 0) {
+      this.grappleCooldown = Math.max(0, this.grappleCooldown - dt);
+    }
+
+    // Check crosshair grapple target availability every 2nd frame for HUD reticle highlight
+    this._grappleScanTick++;
+    if (!this.isGrappling && (this._grappleScanTick & 1) === 0) {
+      this.grappleInRange = this.grappleCooldown <= 0 && !this.staminaExhausted && this._findGrappleTarget(this._grappleTargetTmp);
+    }
+
     if (!this._updateClimb(dt, collisionMeshes, moveF, moveR, callbacks)) {
       this._updateFreeMovement(dt, collisionMeshes, moveF, moveR, speed, callbacks);
     }
+    this._rememberSafePos(collisionMeshes); // Before the bedrock fallback, which is no place to be sent back to
     this._keepInWorld();
-    this._rememberSafePos(collisionMeshes);
 
     // Head-bob & footsteps
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
@@ -531,16 +550,6 @@ export class Player {
       const friction = this.isGrounded ? 11 : 1.2;
       this.velocity.x *= Math.max(0, 1 - friction * dt);
       this.velocity.z *= Math.max(0, 1 - friction * dt);
-    }
-
-    if (this.grappleCooldown > 0) {
-      this.grappleCooldown = Math.max(0, this.grappleCooldown - dt);
-    }
-
-    // Check crosshair grapple target availability every 2nd frame for HUD reticle highlight
-    this._grappleScanTick++;
-    if (!this.isGrappling && (this._grappleScanTick & 1) === 0) {
-      this.grappleInRange = this.grappleCooldown <= 0 && !this.staminaExhausted && this._findGrappleTarget(this._grappleTargetTmp);
     }
 
     if (this.isGrappling) {

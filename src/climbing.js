@@ -22,6 +22,7 @@ const HANG_DRAIN = 0.025; // Stamina per second while holding still
 const CHEST = 0.7; // The body point kept at a fixed distance from the rock
 const REACH = 1.35; // How close a wall must be to grab it
 const GRAB_COST = 0.05;
+const JUMP_COST = 0.05;
 const MANTLE_TIME = 0.4;
 const REGRAB_DELAY = 0.35;
 
@@ -111,7 +112,8 @@ export class Climber {
     if (p.keys.jump) {
       p.velocity.copy(this.normal).multiplyScalar(5.5);
       p.velocity.y = Math.max(p.velocity.y, 0) + 5;
-      return this.release();
+      this.release();
+      return this._spend(JUMP_COST);
     }
 
     this._chest.copy(p.position).addScaledVector(UP, CHEST);

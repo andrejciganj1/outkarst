@@ -10,7 +10,7 @@ const { Player } = await import('../src/player.js');
 const { climbCost } = await import('../src/climbing.js');
 
 // The real player on real terrain, holding forward (degrees of yaw) until they stand on a ledge or let go
-function climb(x, y, z, yaw, { staminaAtGrab = null, seconds = 20 } = {}) {
+function climb(x, y, z, yaw, { staminaAtGrab = null, seconds = 20, onWall = null } = {}) {
   const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
   const rock = buildCollisionChunks(cx - 1, cz - 1, 3)
     .filter((c) => c.positions).map((c) => new ChunkCollider(c.cx, c.cz, c.positions));
@@ -25,7 +25,8 @@ function climb(x, y, z, yaw, { staminaAtGrab = null, seconds = 20 } = {}) {
     if (player.climber.active) {
       if (!climbed && staminaAtGrab !== null) player.stamina = staminaAtGrab;
       climbed = true;
-    } else if (climbed) break;
+      onWall?.(player);
+    } else if (climbed && (!onWall || player.isGrounded)) break;
   }
   return { player, climbed, rise: top - y, picks, maxPickDistance };
 }
@@ -54,6 +55,20 @@ test('running out of stamina lets go of the wall', () => {
   assert.ok(climbed);
   assert.ok(player.staminaExhausted && !player.climber.active);
   assert.ok(rise < 8, `rose ${rise.toFixed(1)}m`);
+});
+
+test('hopping up a wall is not a way around stamina', () => {
+  const { player, rise } = climb(...WALL, { staminaAtGrab: 0.5, onWall: (p) => { p.keys.jump = true; } });
+  assert.ok(player.stamina < 0.3 && rise < 12, `rose ${rise.toFixed(1)}m with ${player.stamina.toFixed(2)} left`);
+});
+
+test('the grappling hook recovers while climbing', () => {
+  let frames = 0;
+  climb(...WALL, { onWall: (p) => {
+    if (frames++ === 0) p.grappleCooldown = 0.4;
+    if (frames === 40) assert.equal(p.grappleCooldown, 0);
+  } });
+  assert.ok(frames >= 40);
 });
 
 test('leaning rock is cheaper to climb than a vertical wall, overhangs dearer', () => {

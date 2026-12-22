@@ -88,7 +88,13 @@ export class ClimbingPicks {
 
   reset() {
     this.stow = 1;
-    for (const hand of this.hands) hand.mesh.visible = false;
+    this.pace = 1;
+    for (const hand of this.hands) {
+      hand.t = 1;
+      hand.mesh.visible = false;
+    }
+    for (const chip of this.chips) chip.age = chip.life;
+    this.chipMesh.visible = false;
   }
 
   update(dt, player, rock, onPick) {
