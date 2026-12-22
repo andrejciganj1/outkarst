@@ -14,7 +14,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 ### Climbing and pits
 
 - Rule: climbing always gets the player out; hooks only make it faster or open shortcuts. Climbing is in (`src/climbing.js`).
-- Known, minor: climbing is about 7% faster at 30 fps than at 60 (the stride overshoots by up to a frame); climbing next to a tower ignores the tower's mesh; a save made on a wall loads with the player falling off it.
+- Known, minor: climbing is about 7% faster at 30 fps than at 60 (the stride overshoots by up to a frame); climbing next to a tower ignores the tower's mesh; a save made on a wall loads with the player falling off it, under an overhang with a brief look inside the rock.
 - `npm run pits` finds places one can fall into but not climb out of. On foot alone there were 169 in 24 squares of 660m; with climbing a few deep, sheer shafts remain (13 in 3 of the 60 squares of 550m that `npm run pits` samples; `KNOWN_PITS`). **They need an exit built into the terrain** (a climbable crack or ramp). That changes the shape and breaks saves, so do it with the 15 km world, then set `KNOWN_PITS` in `tools/pits.mjs` to 0. Until then the hook stays unlimited as the way out.
 
 ### Grappling hook

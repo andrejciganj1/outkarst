@@ -18,6 +18,7 @@ export function climbCost(normalY) {
 }
 
 const CLIMB_SPEED = 2.6;
+const EASE_SPEED = 5; // Limit on moving to a new surface, which can be over a metre away around a sharp corner
 const HANG_DRAIN = 0.025; // Stamina per second while holding still
 const CHEST = 0.7; // The body point kept at a fixed distance from the rock
 const REACH = 1.35; // How close a wall must be to grab it
@@ -181,7 +182,8 @@ export class Climber {
     const n = next.face.normal;
     this.normal.lerp(n, Math.min(1, dt * 14)).normalize();
     this._from.copy(next.point).addScaledVector(n, this._standOff(n));
-    this._from.sub(this._chest).multiplyScalar(Math.min(1, dt * 12)).addScaledVector(this._move, step);
+    this._from.sub(this._chest).multiplyScalar(Math.min(1, dt * 12)).clampLength(0, EASE_SPEED * dt);
+    this._from.addScaledVector(this._move, step);
     const distance = this._from.length();
     this._dir.copy(this._from).divideScalar(distance || 1);
     // Never through rock: the way out of rock is up, which could be far (see _escapeRock in player.js)

@@ -373,14 +373,15 @@ export class Player {
 
   getVisibilityPoint() {
     return this._visPt.set(
-      this.position.x + this.leanOffset.x,
-      this.position.y + this.eyeHeight * 0.88 + this.leanOffset.y,
-      this.position.z + this.leanOffset.z
+      this.position.x + this.leanOffset.x + this.climber.head.x,
+      this.position.y + this.eyeHeight * 0.88 + this.leanOffset.y + this.climber.head.y,
+      this.position.z + this.leanOffset.z + this.climber.head.z
     );
   }
 
   _updateLean(dt, collisionMeshes) {
-    const targetLean = (this.keys.leanRight ? 1 : 0) - (this.keys.leanLeft ? 1 : 0);
+    // Not on a wall, where the head is already kept clear of the rock
+    const targetLean = this.climber.active ? 0 : (this.keys.leanRight ? 1 : 0) - (this.keys.leanLeft ? 1 : 0);
     this.lean += (targetLean - this.lean) * Math.min(1, dt * 11);
     if (Math.abs(this.lean) < 0.002 && targetLean === 0) this.lean = 0;
 
