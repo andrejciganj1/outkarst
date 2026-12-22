@@ -11,7 +11,7 @@ Guide for AI coding agents working in this repository.
 ```bash
 npm run dev      # Vite dev server (port 5173)
 npm run check    # ESLint + unit tests + production build (~5s). Run before every commit; CI runs the same.
-npm run verify   # Live WebGPU check in headless Chrome (~35s): errors, CPU/GPU parity, frame cost, screenshots
+npm run verify   # Live WebGPU check in headless Chrome (~50s): errors, CPU/GPU parity, frame cost, screenshots
 ```
 
 ## Workflow
@@ -53,7 +53,7 @@ npm run verify   # Live WebGPU check in headless Chrome (~35s): errors, CPU/GPU 
   - Do not read `normalWorld` on `terrainMat` (`flatShading: true` without a `normal` vertex attribute); use `positionWorld` / `vertexColor()` instead.
   - Avoid `scene.fogNode` referencing `positionWorld` (breaks `Sprite`/`Points` shader compile in r170); use `THREE.FogExp2`.
   - `three/addons/tsl/display/BloomNode.js` in r170 imports `PostProcessingUtils` from `'three'` instead of `'three/webgpu'` (causes duplicate-module black screen in Vite dev unless Three.js is upgraded).
-- **Collision grounding needs neighbours**: `buildCollisionChunks` samples a one-chunk margin (`GROUNDING_MARGIN`) so rock anchored in the next chunk stays solid. Shrinking it makes visible cliffs intangible (once 40% of the canyon). `npm run verify` fails above 0.5% mismatch.
+- **Collision grounding needs neighbours**: `buildCollisionChunks` samples a one-chunk margin (`GROUNDING_MARGIN`) so rock anchored in the next chunk stays solid, and both CPU and GPU treat rock leaving the sampled area as anchored. Keep the two in step, including the Ring 0 spread pass count: fixed scenes can look perfect while other places are 40% wrong, so use `npm run verify -- survey` (fails above 0.5%).
 - **Changing the world is a breaking change**: saves hold absolute coordinates. A golden-hash test guards the density field; if the change is deliberate, update the hash and bump `SAVE_KEY`.
 - **Debug URL Spawn & 1m Calibration Cube**: Use `?x=<x>&y=<y>&z=<z>&yaw=<deg>&pitch=<deg>&autostart=1` (or `?pos=x,y,z` / omit `y` for surface auto-place) to spawn directly at any bug coordinate without overwriting `localStorage` saves. Add `&box=1` for a magenta **1m calibration cube** raycasted onto the CPU collision floor 4.5m ahead — if the cube floats above or sinks into the visual terrain, CPU collision and GPU terrain have diverged.
 - **GitHub Pages compatibility**: Keep `base: './'` in `vite.config.js` and relative links (`./index.html`) so both root and `/<repo>/` subpath hosting work cleanly.

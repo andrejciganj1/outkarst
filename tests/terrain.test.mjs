@@ -21,13 +21,15 @@ test('the world is unchanged', () => {
 });
 
 // Regression: grounding used to look at one chunk only, so cliffs anchored next door were drawn but not solid.
+// Chunks (-37, -20) and (10, -11) also differed between streaming (built alone) and loading (built 3x3).
 test('a chunk has the same collision whether built alone or with its neighbours', () => {
-  for (const [x, z] of [[-263, 5200], [600, -4600]]) {
-    const [cx, cz] = chunkOf(x, z);
+  for (const [cx, cz] of [chunkOf(-263, 5200), [-37, -20], [10, -11]]) {
     const [alone] = buildCollisionChunks(cx, cz);
     const together = buildCollisionChunks(cx - 1, cz - 1, 3)[4];
     assert.equal(together.cx, cx);
-    assert.equal(alone.positions.length, together.positions.length);
+    assert.equal(alone.positions.length, together.positions.length, `chunk ${cx},${cz}`);
+    const same = alone.positions.every((v, i) => Math.abs(v - together.positions[i]) < 0.01);
+    assert.ok(same, `chunk ${cx},${cz}: vertices differ`);
   }
 });
 

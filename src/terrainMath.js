@@ -463,8 +463,8 @@ let _bfsBuf = new Int32Array(0);
 let _vertIdxBuf = new Int32Array(0);
 const _cornerVals = new Float32Array(8);
 
-// Extra voxels sampled around the requested chunks so grounding sees the neighbouring rock that anchors a cliff
-// or arch. Without it, GPU-visible terrain silently loses its collision. One full chunk; more changes nothing.
+// Extra voxels sampled around the requested chunks so grounding can tell rock anchored next door from floating
+// rock. Without it, collision and visible terrain disagree. Checked at random places by `npm run verify -- survey`.
 export const GROUNDING_MARGIN = CELLS_XZ;
 
 // Builds the invisible CPU collision proxy for n x n chunks starting at (cx, cz), aligned 1:1 to GPU Ring 0's
@@ -584,9 +584,11 @@ export function buildCollisionChunks(cx, cz, n = 1, margin = GROUNDING_MARGIN) {
       const zOff = iz * strideZ;
       for (let ix = 0; ix < sx; ix++) {
         const maxBedrockY = colFloorY[iz * sx + ix] + bedrockMargin;
+        // Rock leaving the sampled area counts as anchored, as on the GPU: whatever holds it up is out of sight
+        const onBorder = ix === 0 || iz === 0 || ix === sx - 1 || iz === sz - 1;
         for (let iy = 0; iy < sy; iy++) {
           const wy = baseMacroY + (iy - 1) * voxelSize;
-          if (wy > maxBedrockY) break;
+          if (wy > maxBedrockY && !onBorder) break;
           const idx = zOff + iy * strideY + ix;
           if (grid[idx] > 0 && !visited[idx]) {
             visited[idx] = 1;

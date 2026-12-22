@@ -415,11 +415,13 @@ fn seedGroundColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let colBase = gid.y * sz + gid.x;
   let karstFloor = cols[gid.y * gx + gid.x].a.z;
   let yStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
+  // Rock leaving the ring counts as anchored: whatever holds it up is out of sight (CPU collision does the same)
+  let onBorder = gid.x == 0u || gid.y == 0u || gid.x == gx - 1u || gid.y == gz - 1u;
   var connected = true;
   for (var iy = 0u; iy < gy; iy = iy + 1u) {
     let idx = colBase + iy * sy;
     let localY = ${LOCAL_Y_MIN.toFixed(1)} + f32(iy) * yStep;
-    if (densityA[idx] > 0.0 && connected) {
+    if (densityA[idx] > 0.0 && (connected || onBorder)) {
       grounded[idx] = 1u;
     } else {
       grounded[idx] = 0u;
@@ -428,7 +430,7 @@ fn seedGroundColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 
-// Pass 2D: Horizontal + Vertical Grounding Spread (14 passes -> grounds all anchored overhangs & arches, wipes floating rocks!)
+// Pass 2D: Horizontal + Vertical Grounding Spread (repeated -> grounds all anchored overhangs & arches, wipes floating rocks!)
 @compute @workgroup_size(8, 8, 1)
 fn spreadGroundColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gx = params.dims.x;
@@ -853,7 +855,8 @@ export class GPUClipmapTerrain {
     pass.setPipeline(this.pipeSeedGnd);
     pass.dispatchWorkgroups(wx2, wz2, 1);
     pass.setPipeline(this.pipeSprdGnd);
-    const spreadIters = ring.index === 0 ? 64 : 32;
+    // Ring 0 must reach everything the CPU flood fill reaches: 64 passes left mismatches, 128 none (npm run verify -- survey)
+    const spreadIters = ring.index === 0 ? 128 : 32;
     for (let it = 0; it < spreadIters; it++) {
       pass.dispatchWorkgroups(wx2, wz2, 1);
     }

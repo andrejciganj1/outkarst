@@ -59,22 +59,14 @@ function unmatched(from, to, tolerance) {
   return misses;
 }
 
-// Compares the 3x3 CPU collision chunks around (x, z) with the GPU Ring 0 mesh the player sees.
+// Compares CPU collision triangles with the GPU Ring 0 mesh the player sees, inside an XZ box.
 //   cpuOnly = collision with nothing drawn (invisible walls/floors)
 //   gpuOnly = drawn terrain with no collision (fall-through)
-async function terrainParity(world, x, z, tolerance = 0.5) {
+async function compareWithGpu(world, positionArrays, box, tolerance = 0.5) {
   const gpu = await readRingPositions(world.gpuTerrain, 0);
-  const cx0 = Math.floor(x / CHUNK_WORLD_SIZE), cz0 = Math.floor(z / CHUNK_WORLD_SIZE);
-  const parts = buildCollisionChunks(cx0 - 1, cz0 - 1, 3).map((c) => c.positions).filter(Boolean);
-  const cpu = new Float32Array(parts.reduce((n, p) => n + p.length, 0));
+  const cpu = new Float32Array(positionArrays.reduce((n, p) => n + p.length, 0));
   let off = 0;
-  for (const p of parts) { cpu.set(p, off); off += p.length; }
-
-  // Stay one voxel inside the outer border, where only one side has emitted geometry
-  const box = {
-    minX: (cx0 - 1) * CHUNK_WORLD_SIZE + VOXEL_SIZE, maxX: (cx0 + 2) * CHUNK_WORLD_SIZE - VOXEL_SIZE,
-    minZ: (cz0 - 1) * CHUNK_WORLD_SIZE + VOXEL_SIZE, maxZ: (cz0 + 2) * CHUNK_WORLD_SIZE - VOXEL_SIZE,
-  };
+  for (const p of positionArrays) { cpu.set(p, off); off += p.length; }
   const c = bucketVertices(cpu, 3, box);
   const g = bucketVertices(gpu, 4, box);
   const cpuOnly = unmatched(c, g, tolerance);
@@ -83,6 +75,7 @@ async function terrainParity(world, x, z, tolerance = 0.5) {
   return {
     cpuVerts: c.unique.length,
     gpuVerts: g.unique.length,
+    missed: Math.max(cpuOnly.length, gpuOnly.length),
     cpuOnlyPct: pct(cpuOnly.length, c.unique.length),
     gpuOnlyPct: pct(gpuOnly.length, g.unique.length),
     cpuOnlySample: cpuOnly.slice(0, 5).map((v) => v.map((n) => +n.toFixed(1))),
@@ -90,13 +83,57 @@ async function terrainParity(world, x, z, tolerance = 0.5) {
   };
 }
 
+// n x n chunks from (cx, cz), minus one voxel at the outer border, where only one side has emitted geometry
+function chunkBox(cx, cz, n) {
+  return {
+    minX: cx * CHUNK_WORLD_SIZE + VOXEL_SIZE, maxX: (cx + n) * CHUNK_WORLD_SIZE - VOXEL_SIZE,
+    minZ: cz * CHUNK_WORLD_SIZE + VOXEL_SIZE, maxZ: (cz + n) * CHUNK_WORLD_SIZE - VOXEL_SIZE,
+  };
+}
+
+// Checks the chunks the player is colliding with right now, not freshly built ones
+function liveParity({ world, player }, tolerance) {
+  const { x, z } = player.position;
+  const live = world.collision.meshesNear(x, z).map((m) => m.positions);
+  const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
+  return compareWithGpu(world, live, chunkBox(cx - 1, cz - 1, 3), tolerance);
+}
+
+// Places where collision and visible terrain once disagreed; always surveyed first
+const PAST_MISMATCHES = [[-2889, -7598], [4085, 4355], [4244, 3701], [-4015, -2145], [-3245, -6545], [1580, -1153]];
+
+// Compares one worker-style chunk at each of n places: past mismatches, then seeded random ones across the world
+async function survey(world, n, seed = 1) {
+  const rnd = () => (seed = (Math.imul(seed, 1664525) + 1013904223) >>> 0) / 4294967296;
+  const { update } = world;
+  world.update = () => {}; // keep the game loop from moving the terrain back between steps
+  const mismatches = [];
+  try {
+    for (let i = 0; i < n; i++) {
+      const [x, z] = PAST_MISMATCHES[i] ?? [(rnd() - 0.5) * 11600, -10000 + rnd() * 20400];
+      const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
+      world.gpuTerrain.update(x, z);
+      const [{ positions }] = buildCollisionChunks(cx, cz);
+      const r = await compareWithGpu(world, positions ? [positions] : [], chunkBox(cx, cz, 1));
+      mismatches.push({ x: Math.round(x), z: Math.round(z), pct: Math.max(r.cpuOnlyPct, r.gpuOnlyPct), missed: r.missed });
+    }
+  } finally {
+    world.update = update;
+  }
+  return mismatches.sort((a, b) => b.pct - a.pct);
+}
+
 // Median/p95 of main-thread work per frame and of frame intervals, sampled over n frames.
 function frameStats(perf, n = 120) {
   perf.cpuMs.length = 0;
   perf.frameMs.length = 0;
-  return new Promise((resolve) => {
+  const deadline = performance.now() + 15_000;
+  return new Promise((resolve, reject) => {
     const poll = () => {
-      if (perf.cpuMs.length < n) return setTimeout(poll, 50);
+      if (perf.cpuMs.length < n) {
+        if (performance.now() > deadline) return reject(new Error(`game loop stalled: ${perf.cpuMs.length}/${n} frames in 15s`));
+        return setTimeout(poll, 50);
+      }
       const q = (arr, p) => +[...arr].sort((a, b) => a - b)[Math.floor(arr.length * p)].toFixed(2);
       resolve({
         cpuMedianMs: q(perf.cpuMs, 0.5), cpuP95Ms: q(perf.cpuMs, 0.95),
@@ -110,7 +147,8 @@ function frameStats(perf, n = 120) {
 export function installDebugHandle(refs) {
   // Assign onto refs (not a spread) so live getters such as gameState keep working
   window.__outkarst = Object.assign(refs, {
-    parity: (tolerance) => terrainParity(refs.world, refs.player.position.x, refs.player.position.z, tolerance),
+    parity: (tolerance) => liveParity(refs, tolerance),
+    survey: (n, seed) => survey(refs.world, n, seed),
     frameStats: (n) => frameStats(refs.perf, n),
   });
 }

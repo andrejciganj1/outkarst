@@ -60,6 +60,12 @@ export class ChunkCollider extends THREE.Object3D {
     const { origin, direction } = raycaster.ray;
     const { near, far } = raycaster;
 
+    // Vertical rays (floor and ceiling checks) stay in one column, and far may be Infinity
+    if (Math.abs(direction.x) < 1e-9 && Math.abs(direction.z) < 1e-9) {
+      this._testCell(this._cellZ(origin.z) * CELLS_XZ + this._cellX(origin.x), ++this._query, raycaster, intersects);
+      return;
+    }
+
     // Clip the ray to the chunk's XZ bounds, grown by one voxel for the overhanging border quads
     let t0 = near;
     let t1 = far;

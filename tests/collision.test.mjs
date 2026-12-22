@@ -35,7 +35,7 @@ test('ChunkCollider returns the same nearest hit as a plain THREE.Mesh', () => {
       : new THREE.Vector3(rnd() - 0.5, rnd() - 0.5, rnd() - 0.5).normalize();
     rc.set(origin, dir);
     rc.near = 0.02;
-    rc.far = [1, 10, 85][i % 3];
+    rc.far = [Infinity, 10, 85][i % 3];
     const [expected] = rc.intersectObject(mesh, false);
     const [actual] = rc.intersectObject(collider, false);
     assert.equal(actual === undefined, expected === undefined, `ray ${i}: hit/miss differs`);

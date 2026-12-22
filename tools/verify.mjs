@@ -1,7 +1,8 @@
 #!/usr/bin/env node
 // Live WebGPU verification: boots the game in headless Chrome and, per scene, checks console/WGSL errors,
 // CPU <-> GPU terrain parity and frame cost, and saves a screenshot.
-//   npm run verify                      all scenes
+//   npm run verify                      all scenes, then the survey
+//   npm run verify -- survey            CPU/GPU parity at random places (--survey=<n>, default 30; --seed=<n>)
 //   npm run verify -- spawn canyon      named scenes
 //   npm run verify -- --at=-263,9709,355,-16     ad-hoc x,z[,yaw,pitch]
 //   npm run verify -- --dist           test the production build in dist/ instead of the dev server
@@ -20,6 +21,7 @@ const SCENES = {
   highlands: { x: 300, z: 1500, yaw: 0, pitch: -6 },
   arbiter: { x: 600, z: -4600, yaw: 7, pitch: 14 },
   sanctum: { x: 30, z: -9330, yaw: 10, pitch: 8 },
+  survey: { query: '' },
 };
 // Vertices with no counterpart within 0.5m, in percent. Float32 vs float64 rounding flips the odd voxel (up to
 // ~0.1% in practice); anything above this means the CPU and GPU terrain have drifted apart.
@@ -54,9 +56,19 @@ if (!CHROME) {
 
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
+// Never leave a headless Chrome behind, whatever ends this script
+let chromeProc = null;
+let chromeProfile = null;
+process.on('exit', () => {
+  if (chromeProc && chromeProc.exitCode === null) chromeProc.kill('SIGKILL');
+  if (chromeProfile) rmSync(chromeProfile, { recursive: true, force: true, maxRetries: 5, retryDelay: 100 });
+});
+for (const signal of ['SIGINT', 'SIGTERM', 'SIGHUP']) process.on(signal, () => process.exit(130));
+
 async function launchChrome() {
   const profile = mkdtempSync(join(tmpdir(), 'outkarst-verify-'));
-  const proc = spawn(CHROME, [
+  chromeProfile = profile;
+  const proc = chromeProc = spawn(CHROME, [
     '--headless=new', '--enable-unsafe-webgpu', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : []),
     '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1280,720',
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-sync',
@@ -73,7 +85,6 @@ async function launchChrome() {
       const gone = new Promise((r) => proc.once('exit', r));
       proc.kill();
       await Promise.race([gone, sleep(3000)]);
-      rmSync(profile, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 });
     },
   };
 }
@@ -88,6 +99,7 @@ async function openPage(port) {
   ws.onmessage = ({ data }) => {
     const msg = JSON.parse(data);
     if (msg.id) {
+      if (!pending.has(msg.id)) return; // already timed out
       const { ok, fail } = pending.get(msg.id);
       pending.delete(msg.id);
       msg.error ? fail(new Error(msg.error.message)) : ok(msg.result);
@@ -103,9 +115,22 @@ async function openPage(port) {
       if ((level === 'error' || gpuWarning) && !/favicon/.test(url ?? '')) errors.push(text);
     }
   };
+  ws.onclose = () => {
+    for (const { fail } of pending.values()) fail(new Error('page or browser crashed'));
+    pending.clear();
+  };
   const send = (method, params = {}) => new Promise((ok, fail) => {
-    pending.set(++id, { ok, fail });
-    ws.send(JSON.stringify({ id, method, params }));
+    if (ws.readyState !== WebSocket.OPEN) return fail(new Error('page or browser crashed'));
+    const callId = ++id;
+    const timer = setTimeout(() => {
+      pending.delete(callId);
+      fail(new Error(`${method} timed out after 90s`));
+    }, 90_000);
+    pending.set(callId, {
+      ok: (v) => { clearTimeout(timer); ok(v); },
+      fail: (e) => { clearTimeout(timer); fail(e); },
+    });
+    ws.send(JSON.stringify({ id: callId, method, params }));
   });
   const evaluate = async (expression) => {
     const r = await send('Runtime.evaluate', { expression, awaitPromise: true, returnByValue: true });
@@ -113,7 +138,7 @@ async function openPage(port) {
     return r.result.value;
   };
   await Promise.all(['Runtime.enable', 'Log.enable', 'Page.enable'].map((m) => send(m)));
-  return { send, evaluate, errors, close: () => { ws.close(); return fetch(`http://127.0.0.1:${port}/json/close/${target.id}`); } };
+  return { send, evaluate, errors, close: () => { ws.close(); return fetch(`http://127.0.0.1:${port}/json/close/${target.id}`).catch(() => {}); } };
 }
 
 function sceneUrl(base, s) {
@@ -165,6 +190,14 @@ async function runScene(port, base, name) {
       }
       await sleep(100);
     }
+    if (name === 'survey') {
+      const places = await page.evaluate(`__outkarst.survey(${Number(opt('survey') ?? 30)}, ${Number(opt('seed') ?? 1)})`);
+      // One voxel rounding differently moves a handful of vertices, which is a high share of a flat chunk
+      const bad = places.filter((p) => p.pct > MAX_PARITY_MISS_PCT && p.missed >= 20);
+      result.survey = { places: places.length, worst: places[0], bad };
+      for (const b of bad) result.failures.push(`terrain parity: ${b.pct}% (${b.missed} vertices) unmatched at --at=${b.x},${b.z}`);
+      return result;
+    }
     await sleep(700);
     const shot = await page.send('Page.captureScreenshot', { format: 'png' });
     result.screenshot = join(outDir, `${name}.png`);
@@ -178,9 +211,10 @@ async function runScene(port, base, name) {
     if (result.parity.gpuVerts === 0) result.failures.push('GPU Ring 0 is empty');
   } catch (err) {
     result.failures.push(err.message);
+  } finally {
+    result.failures.push(...new Set(page.errors));
+    await page.close();
   }
-  result.failures.push(...new Set(page.errors));
-  await page.close();
   return result;
 }
 
@@ -198,6 +232,7 @@ try {
     if (!args.includes('--json')) {
       const p = r.parity, f = r.perf;
       console.log(`${r.failures.length ? 'FAIL' : 'ok  '} ${name.padEnd(10)}` +
+        (r.survey ? ` worst parity miss ${r.survey.worst.pct}% over ${r.survey.places} places` : '') +
         (p ? ` parity cpuOnly ${p.cpuOnlyPct}% gpuOnly ${p.gpuOnlyPct}% of ${p.gpuVerts}` : '') +
         (f ? ` | js ${f.cpuMedianMs}/${f.cpuP95Ms}ms frame ${f.frameMedianMs}/${f.frameP95Ms}ms (median/p95)` : ''));
       for (const e of r.failures) console.log(`       ${String(e).split('\n').slice(0, 4).join('\n       ')}`);
