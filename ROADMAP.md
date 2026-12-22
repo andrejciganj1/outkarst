@@ -32,6 +32,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 
 ## Bugs and risks
 
+- **Some tower ramps cannot be walked.** Terrain blocks them or their foot hangs in the air. A crude scripted walker reached the top of 18 of 28 towers, 22 when jumping; not reached: t4, t9, t15, t19, t23, t25 (index in `TOWER_LAYOUT`).
 - **Line of sight ignores pruning.** The Arbiter and towers test raw density (`raymarchWorldDensity`), which still contains the thin sheets and floating rock removed from the mesh. Invisible rock can therefore hide the player. The march also steps 14m, so it can miss thinner walls. Within collision range, a ray against `ChunkCollider` would match what is drawn.
 - **`Ctrl` is a crouch key**, and `Ctrl+W` closes the tab on Windows/Linux. Drop it in favour of `C`, or use the Keyboard Lock API in fullscreen. (Changes controls, so it needs a decision.)
 - **Collision build blocks the main thread** for about 1.4s on start, restart and load (`CollisionCache.loadNow`). Restart already happens behind an overlay; moving it to the workers with a short loading state would remove the freeze.

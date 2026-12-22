@@ -203,7 +203,7 @@ export class Player {
     this.raycaster.near = 0;
     this.raycaster.far = Infinity;
     return this.raycaster.intersectObjects(meshes, false)
-      .filter((h) => h.face.normal.y * dir.y < 0)
+      .filter((h) => this._hitNormal.copy(h.face.normal).transformDirection(h.object.matrixWorld).y * dir.y < 0)
       .map((h) => h.point.y);
   }
 
@@ -226,7 +226,6 @@ export class Player {
       exit = above(this._surfacesAt(x + offset, z + offset, meshes, this._downDir));
       if (exit === Infinity || exit > above(this._surfacesAt(x + offset, z + offset, meshes, this._upDir)) - 0.05) return;
     }
-    this.releaseGrapple(false);
     this.position.y = exit;
     this.velocity.set(0, 0, 0);
     this.isGrounded = true;
@@ -574,7 +573,8 @@ export class Player {
 
     this.isGrounded = groundedThisFrame;
 
-    if (!this.isGrounded) this._escapeRock(collisionMeshes);
+    // Not while rising: floors do not catch the feet then, so they may dip into a slope for a moment
+    if (!this.isGrounded && !this.isGrappling && this.velocity.y <= 0) this._escapeRock(collisionMeshes);
 
     // Safety bedrock floor fallback if chunk is still streaming in (below deepest -155m karst chasms)
     const bedrockY = getMacroElevation(this.position.x, this.position.z) - 165;

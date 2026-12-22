@@ -75,11 +75,17 @@ const unpackColor = wgslFn(/* wgsl */ `
 `);
 
 // Shading normal in world space. The facets are softened with the smooth field normal, which hides the steps of the
-// 5m grid; where the two disagree (thin edges) the facet wins. The relief is then added along the surface.
+// 5m grid; where the two disagree (thin edges) the facet wins. Close to the camera the facet is left out: its
+// per-pixel differences drown in float32 rounding far from the origin and leave black specks. The relief is then
+// added along the surface.
 const shadingNormal = wgslFn(/* wgsl */ `
-  fn terrainNormal(facet: vec3<f32>, smoothN: vec3<f32>, slope: vec3<f32>) -> vec3<f32> {
+  fn terrainNormal(facet: vec3<f32>, smoothN: vec3<f32>, slope: vec3<f32>, dist: f32) -> vec3<f32> {
     let s = smoothN / max(length(smoothN), 1e-4);
-    let n = normalize(mix(facet, s, 0.85 * smoothstep(0.1, 0.55, dot(facet, s))));
+    var n = s;
+    let far = smoothstep(8.0, 20.0, dist);
+    if (far > 0.0) {
+      n = normalize(mix(s, mix(facet, s, 0.85 * smoothstep(0.1, 0.55, dot(facet, s))), far));
+    }
     return normalize(n - (slope - n * dot(slope, n)));
   }
 `);
@@ -92,10 +98,11 @@ const CAVE_GLOW_DIR = vec3(0.48, -0.60, -0.64);
 // All close-up detail is generated per pixel here.
 export function createTerrainMaterial() {
   const data = vertexColor();
-  const detail = rockDetail(positionWorld, positionWorld.distance(cameraPosition)).toVar('rockDetailValue');
+  const dist = positionWorld.distance(cameraPosition).toVar('terrainDistance');
+  const detail = rockDetail(positionWorld, dist).toVar('rockDetailValue');
   // Not normalWorld: it breaks on geometry without a normal attribute in three r170
   const facet = positionWorld.dFdx().cross(positionWorld.dFdy()).normalize();
-  const normal = shadingNormal(facet, data.yzw, detail.xyz).toVar('terrainNormalValue');
+  const normal = shadingNormal(facet, data.yzw, detail.xyz, dist).toVar('terrainNormalValue');
 
   const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0.05, flatShading: true, side: THREE.FrontSide });
   mat.colorNode = unpackColor(data.x).mul(float(1).add(detail.w));
