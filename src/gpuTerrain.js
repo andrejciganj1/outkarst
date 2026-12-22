@@ -252,8 +252,8 @@ fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
     densityA[idx] = (10.0 - localY) * 0.15;
     return;
   }
-  if (localY <= karstFloor - 12.0) { densityA[idx] = 2.5; return; }
-  if (localY >= localCeiling + 14.0) { densityA[idx] = -1.8; return; }
+  if (localY <= karstFloor - ${TERRAIN_CFG.FLOOR_CUTOFF.toFixed(1)}) { densityA[idx] = 2.5; return; }
+  if (localY >= localCeiling + ${TERRAIN_CFG.CEIL_CUTOFF.toFixed(1)}) { densityA[idx] = -1.8; return; }
 
   let x = params.origin.x + f32(gid.x) * params.origin.z;
   let z = params.origin.y + f32(gid.z) * params.origin.z;
@@ -402,7 +402,7 @@ fn pruneBtoA(@builtin(global_invocation_id) gid: vec3<u32>) {
   densityA[idx] = select(d, -0.45, thinAxis || nCount <= 2u);
 }
 
-// Pass 2C: Seed Grounding from Bedrock + Upward Column Sweep (grounds 90% of cliffs in 0.05ms!)
+// Pass 2C: Seed Grounding from Bedrock and the ring border (the spread pass sweeps it up the columns)
 @compute @workgroup_size(8, 8, 1)
 fn seedGroundColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gx = params.dims.x;
@@ -415,20 +415,17 @@ fn seedGroundColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let colBase = gid.y * sz + gid.x;
   let karstFloor = cols[gid.y * gx + gid.x].a.z;
   let yStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
-  var connected = true;
+  // Rock leaving the ring counts as anchored: whatever holds it up is out of sight (CPU collision does the same)
+  let onBorder = gid.x == 0u || gid.y == 0u || gid.x == gx - 1u || gid.y == gz - 1u;
   for (var iy = 0u; iy < gy; iy = iy + 1u) {
     let idx = colBase + iy * sy;
     let localY = ${LOCAL_Y_MIN.toFixed(1)} + f32(iy) * yStep;
-    if (densityA[idx] > 0.0 && connected) {
-      grounded[idx] = 1u;
-    } else {
-      grounded[idx] = 0u;
-      if (localY > karstFloor + 14.0) { connected = false; }
-    }
+    let isSeed = localY <= karstFloor + 14.0 || onBorder;
+    grounded[idx] = select(0u, 1u, densityA[idx] > 0.0 && isSeed);
   }
 }
 
-// Pass 2D: Horizontal + Vertical Grounding Spread (14 passes -> grounds all anchored overhangs & arches, wipes floating rocks!)
+// Pass 2D: Horizontal + Vertical Grounding Spread (repeated -> grounds all anchored overhangs & arches, wipes floating rocks!)
 @compute @workgroup_size(8, 8, 1)
 fn spreadGroundColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gx = params.dims.x;
@@ -853,7 +850,8 @@ export class GPUClipmapTerrain {
     pass.setPipeline(this.pipeSeedGnd);
     pass.dispatchWorkgroups(wx2, wz2, 1);
     pass.setPipeline(this.pipeSprdGnd);
-    const spreadIters = ring.index === 0 ? 64 : 32;
+    // Ring 0 must reach everything the CPU flood fill reaches: 64 passes visibly left mismatches, more than 128 changed nothing (npm run verify -- survey)
+    const spreadIters = ring.index === 0 ? 128 : 32;
     for (let it = 0; it < spreadIters; it++) {
       pass.dispatchWorkgroups(wx2, wz2, 1);
     }

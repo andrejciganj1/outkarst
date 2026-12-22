@@ -2,7 +2,6 @@ import * as THREE from 'three/webgpu';
 import {
   findTopSurfaceY,
   getMacroElevation,
-  raymarchWorldDensity,
   SPAWN_POS,
   WORLD_HALF_X,
   WORLD_HALF_Z,
@@ -150,6 +149,11 @@ export class Player {
       }
     });
 
+    // keyup never arrives if focus is lost mid-press (Alt+Tab), which would leave the player walking
+    window.addEventListener('blur', () => {
+      for (const k in this.keys) this.keys[k] = false;
+    });
+
     window.addEventListener('mousemove', (e) => {
       if (document.pointerLockElement === null) return;
       const sensitivity = 0.0021;
@@ -195,33 +199,16 @@ export class Player {
     this.camera.getWorldDirection(this._lookDir);
     const origin = this.camera.position;
 
-    let bestDist = Infinity;
-    let found = false;
-
-    // 1. Exact raycast against nearby LOD0 collision chunks + Laser Towers + Sanctum pylons
+    // Collision meshes only. The 3x3 chunks always reach at least 110m, past the grapple's 85m, and raw density
+    // would offer anchors on pruned rock that is neither drawn nor solid.
     const meshes = this.world.getCollisionMeshesNear(this.position.x, this.position.z);
-    if (meshes.length > 0) {
-      this.raycaster.set(origin, this._lookDir);
-      this.raycaster.near = GRAPPLE_MIN_RANGE;
-      this.raycaster.far = GRAPPLE_MAX_RANGE;
-      const hits = this.raycaster.intersectObjects(meshes, false);
-      if (hits.length > 0 && hits[0].distance < bestDist) {
-        bestDist = hits[0].distance;
-        outPoint.copy(hits[0].point);
-        found = true;
-      }
-    }
-
-    // 2. Fallback volumetric SDF raymarch (catches cliffs/arches beyond the 3x3 collision cache!)
-    const maxMarch = found ? Math.min(GRAPPLE_MAX_RANGE, bestDist) : GRAPPLE_MAX_RANGE;
-    const sdfHit = raymarchWorldDensity(origin, this._lookDir, GRAPPLE_MIN_RANGE, maxMarch, this._grappleTargetTmp);
-    if (sdfHit >= GRAPPLE_MIN_RANGE && sdfHit < bestDist) {
-      bestDist = sdfHit;
-      outPoint.copy(this._grappleTargetTmp);
-      found = true;
-    }
-
-    return found;
+    this.raycaster.set(origin, this._lookDir);
+    this.raycaster.near = GRAPPLE_MIN_RANGE;
+    this.raycaster.far = GRAPPLE_MAX_RANGE;
+    const hits = this.raycaster.intersectObjects(meshes, false);
+    if (hits.length === 0) return false;
+    outPoint.copy(hits[0].point);
+    return true;
   }
 
   fireGrapple() {
@@ -292,6 +279,7 @@ export class Player {
 
   loadSaveState(data) {
     if (!data) return;
+    this.releaseGrapple(false);
     this.position.set(data.x, data.y + 0.5, data.z);
     this.velocity.set(0, 0, 0);
     this.yaw = data.yaw ?? 0;
@@ -304,7 +292,7 @@ export class Player {
     this.leanOffset.set(0, 0, 0);
     this.flashlightOn = !!data.flashlightOn;
     this.flashlight.intensity = this.flashlightOn ? 115 : 0;
-    this.world.ensureChunksAround(this.position.x, this.position.z, 50);
+    this.world.ensureChunksAround(this.position.x, this.position.z);
     this._syncCamera(0);
   }
 
