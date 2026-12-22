@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 
-const STRIDE = 1.4; // Metres climbed between placements, left and right in turn
-const SWING_TIME = 0.34;
+const STRIDE = 1.9; // Metres climbed between placements, left and right in turn
+const SWING_TIME = 0.5;
 const WIND_UP = 0.65; // Share of the swing spent raising the pick
 const PULL = 1.6; // Climbing pace after a hit, hauling up on the pick...
 const WAIT = 0.25; // ...and while the next one swings
@@ -55,7 +55,7 @@ export class ClimbingPicks {
       const mesh = buildPick(parts);
       scene.add(mesh);
       return {
-        side, mesh, t: 1, delay: 0,
+        side, mesh, t: 1,
         from: new THREE.Vector3(), to: new THREE.Vector3(), normal: new THREE.Vector3(),
         fromQuat: new THREE.Quaternion(), toQuat: new THREE.Quaternion(),
       };
@@ -100,7 +100,7 @@ export class ClimbingPicks {
   update(dt, player, rock, onPick) {
     const { climber } = player;
     this._updateChips(dt);
-    this._eye.copy(player.position).addScaledVector(UP, player.eyeHeight);
+    this._eye.copy(player.position).addScaledVector(UP, player.eyeHeight).add(climber.head);
     if (!climber.active) {
       if (this.stow < 1) this._putAway(dt);
       return;
@@ -109,15 +109,13 @@ export class ClimbingPicks {
       this.stow = 0;
       this._last.copy(player.position);
       this._move.copy(UP);
-      this.hands.forEach((hand, i) => {
-        if (!hand.mesh.visible) this._hip(hand, player);
-        this._place(hand, player, rock, i * 0.16);
-      });
-      this.next = 0;
+      // One pick first; the other follows on the next stride
+      for (const hand of this.hands) hand.mesh.visible = false;
+      this.next = this._place(this.hands[1], player, rock) ? 0 : 1;
     } else if (!climber.mantle && this._move.subVectors(player.position, this._last).length() > STRIDE) {
       this._move.normalize();
       this._last.copy(player.position);
-      if (this._place(this.hands[this.next], player, rock, 0)) this.next = 1 - this.next;
+      if (this._place(this.hands[this.next], player, rock)) this.next = 1 - this.next;
     }
     for (const hand of this.hands) this._swing(hand, dt, onPick);
     const pace = this.hands.some((hand) => hand.t < 1) ? WAIT : PULL;
@@ -150,7 +148,7 @@ export class ClimbingPicks {
   }
 
   // Finds rock where the player is looking. Closer in when there is none, as at an edge.
-  _place(hand, player, rock, delay) {
+  _place(hand, player, rock) {
     const { normal } = player.climber;
     this._up.copy(UP).addScaledVector(normal, -normal.y);
     if (this._up.lengthSq() < 0.02) this._up.set(1, 0, 0).addScaledVector(normal, -normal.x);
@@ -165,6 +163,8 @@ export class ClimbingPicks {
       this._ray.far = 1.9;
       const hit = this._ray.intersectObjects(rock, false)[0];
       if (!hit) continue;
+      // A pick left far behind is out of view: swing it from the hip, not all the way from there
+      if (!hand.mesh.visible || hand.mesh.position.distanceTo(this._eye) > 1.5) this._hip(hand, player);
       hand.from.copy(hand.mesh.position);
       hand.fromQuat.copy(hand.mesh.quaternion);
       hand.normal.copy(normal);
@@ -172,7 +172,6 @@ export class ClimbingPicks {
       this._basis.makeBasis(this._side, this._up, normal);
       hand.toQuat.setFromRotationMatrix(this._basis);
       hand.t = 0;
-      hand.delay = delay;
       hand.mesh.visible = true;
       return true;
     }
@@ -182,10 +181,6 @@ export class ClimbingPicks {
   // Wound back around the grip, then slammed into the rock
   _swing(hand, dt, onPick) {
     if (hand.t >= 1) return;
-    if (hand.delay > 0) {
-      hand.delay -= dt;
-      return;
-    }
     hand.t = Math.min(1, hand.t + dt / SWING_TIME);
     const raise = Math.min(1, hand.t / WIND_UP);
     const eased = raise * raise * (3 - 2 * raise);

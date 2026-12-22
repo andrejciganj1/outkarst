@@ -10,7 +10,7 @@ const { Player } = await import('../src/player.js');
 const { climbCost } = await import('../src/climbing.js');
 
 // The real player on real terrain, holding forward (degrees of yaw) until they stand on a ledge or let go
-function climb(x, y, z, yaw, { staminaAtGrab = null, seconds = 20, onWall = null } = {}) {
+function climb(x, y, z, yaw, { staminaAtGrab = null, seconds = 20, onWall = null, onFrame = null } = {}) {
   const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
   const rock = buildCollisionChunks(cx - 1, cz - 1, 3)
     .filter((c) => c.positions).map((c) => new ChunkCollider(c.cx, c.cz, c.positions));
@@ -20,8 +20,9 @@ function climb(x, y, z, yaw, { staminaAtGrab = null, seconds = 20, onWall = null
   let climbed = false, top = y, picks = 0, maxPickDistance = 0;
   for (let f = 0; f < seconds * 60; f++) {
     player.update(1 / 60, { onPick: () => picks++ });
-    if (player.climber.active) maxPickDistance = Math.max(maxPickDistance, ...player.picks.hands.map((h) => h.mesh.position.distanceTo(player.position)));
+    if (player.climber.active) maxPickDistance = Math.max(maxPickDistance, ...player.picks.hands.filter((h) => h.mesh.visible).map((h) => h.mesh.position.distanceTo(player.position)));
     top = Math.max(top, player.position.y);
+    onFrame?.(player, rock);
     if (player.climber.active) {
       if (!climbed && staminaAtGrab !== null) player.stamina = staminaAtGrab;
       climbed = true;
@@ -55,6 +56,22 @@ test('running out of stamina lets go of the wall', () => {
   assert.ok(climbed);
   assert.ok(player.staminaExhausted && !player.climber.active);
   assert.ok(rise < 8, `rose ${rise.toFixed(1)}m`);
+});
+
+test('the camera stays out of the rock when climbing into an overhang', () => {
+  const ray = new THREE.Raycaster(), chest = new THREE.Vector3(), dir = new THREE.Vector3();
+  let frames = 0, through = 0;
+  climb(-135.1, 867, 10340.6, 11, { onFrame: ({ climber, position, camera }, rock) => {
+    if (!climber.active) return;
+    frames++;
+    chest.copy(position).y += 0.7;
+    dir.copy(camera.position).sub(chest);
+    ray.far = dir.length() + 0.3;
+    ray.set(chest, dir.normalize());
+    if (ray.intersectObjects(rock, false).length > 0) through++;
+  } });
+  assert.ok(frames > 30, 'should climb');
+  assert.equal(through, 0);
 });
 
 test('hopping up a wall is not a way around stamina', () => {

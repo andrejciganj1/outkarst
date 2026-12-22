@@ -26,6 +26,13 @@ const JUMP_COST = 0.05;
 const MANTLE_TIME = 0.4;
 const REGRAB_DELAY = 0.35;
 
+const HEAD_ROOM = 0.55; // The camera shows the inside of rock closer than this (near plane, corner of a wide screen)
+const HEAD_FEEL = 0.75; // Where the head starts to move away
+const AROUND = [];
+for (const x of [-1, 0, 1]) for (const y of [-1, 0, 1]) for (const z of [-1, 0, 1]) {
+  if (x || y || z) AROUND.push(new THREE.Vector3(x, y, z).normalize());
+}
+
 const UP = new THREE.Vector3(0, 1, 0);
 
 // Free climbing on terrain: hold forward against a steep wall. Moves the player along the rock surface, around
@@ -37,6 +44,9 @@ export class Climber {
     this.cooldown = 0;
     this.normal = new THREE.Vector3();
     this.mantle = null; // { from, to, t } while pulling up onto a ledge
+    this.head = new THREE.Vector3(); // Moves the camera away from rock, as under an overhang
+    this._head = new THREE.Vector3();
+    this._eye = new THREE.Vector3();
     this._ray = new THREE.Raycaster();
     this._chest = new THREE.Vector3();
     this._move = new THREE.Vector3();
@@ -47,6 +57,7 @@ export class Climber {
   }
 
   reset() {
+    this.head.set(0, 0, 0);
     this.active = false;
     this.mantle = null;
     this.cooldown = 0;
@@ -63,6 +74,41 @@ export class Climber {
     this._ray.near = 0;
     this._ray.far = far;
     return this._ray.intersectObjects(rock, false)[0] ?? null;
+  }
+
+  // The chest is held clear of the rock; this does the same for the head, which would go through a roof ahead of it
+  updateHead(dt, rock) {
+    const p = this.player;
+    if (!this.active && this.head.lengthSq() < 1e-4) {
+      this.head.set(0, 0, 0);
+      return;
+    }
+    this._chest.copy(p.position).addScaledVector(UP, CHEST);
+    this._eye.copy(p.position).addScaledVector(UP, p.eyeHeight);
+    this._head.set(0, 0, 0);
+    if (this.active) this._clear(this._head, rock, HEAD_FEEL); // Otherwise back to normal, as far as the rock allows
+    this.head.lerp(this._head, Math.min(1, dt * 12));
+    this._clear(this.head, rock, HEAD_ROOM);
+  }
+
+  // Changes the head offset so that nothing is between chest and head, or closer to the head than room
+  _clear(head, rock, room) {
+    this._dir.copy(this._eye).add(head).sub(this._chest);
+    const length = this._dir.length() || 1;
+    this._dir.divideScalar(length);
+    const between = this._cast(this._chest, this._dir, length + room, rock);
+    if (between) head.addScaledVector(this._dir, Math.max(0, between.distance - room) - length);
+    for (let pass = 0; pass < 3; pass++) {
+      let moved = false;
+      for (const dir of AROUND) {
+        this._from.copy(this._eye).add(head);
+        const hit = this._cast(this._from, dir, room, rock);
+        if (!hit || hit.distance > room - 0.01) continue;
+        head.addScaledVector(dir, hit.distance - room);
+        moved = true;
+      }
+      if (!moved) return;
+    }
   }
 
   _standOff(n) {

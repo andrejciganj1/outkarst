@@ -235,7 +235,6 @@ export class Player {
 
   // Remembers standing room, for _escapeRock
   _rememberSafePos(meshes) {
-    if (!this.isGrounded || (this._safeTick = (this._safeTick + 1) % 10) !== 0) return;
     this._rayOrigin.copy(this.position);
     this._rayOrigin.y += 0.1;
     this.raycaster.set(this._rayOrigin, this._upDir);
@@ -416,12 +415,12 @@ export class Player {
 
   _syncCamera(bobOffset) {
     this.camera.position.set(
-      this.position.x + this.leanOffset.x,
-      this.position.y + this.eyeHeight + bobOffset + this.leanOffset.y,
-      this.position.z + this.leanOffset.z
+      this.position.x + this.leanOffset.x + this.climber.head.x,
+      this.position.y + this.eyeHeight + bobOffset + this.leanOffset.y + this.climber.head.y,
+      this.position.z + this.leanOffset.z + this.climber.head.z
     );
-    const roll = -this.lean * 0.18 - this._jolt * this._joltSide * 0.014;
-    this._euler.set(this.pitch - this._jolt * 0.022, this.yaw, roll, 'YXZ');
+    const roll = -this.lean * 0.18 - this._jolt * this._joltSide * 0.02;
+    this._euler.set(this.pitch - this._jolt * 0.032, this.yaw, roll, 'YXZ');
     this.camera.quaternion.setFromEuler(this._euler);
   }
 
@@ -479,7 +478,7 @@ export class Player {
     if (!this._updateClimb(dt, collisionMeshes, moveF, moveR, callbacks)) {
       this._updateFreeMovement(dt, collisionMeshes, moveF, moveR, speed, callbacks);
     }
-    this._rememberSafePos(collisionMeshes); // Before the bedrock fallback, which is no place to be sent back to
+    if (this.isGrounded && ++this._safeTick % 10 === 0) this._rememberSafePos(collisionMeshes); // Before the bedrock fallback, which is no place to be sent back to
     this._keepInWorld();
 
     // Head-bob & footsteps
@@ -518,9 +517,13 @@ export class Player {
     const { climber } = this;
     climber.cooldown = Math.max(0, climber.cooldown - dt);
     const rock = meshes.filter((m) => !m.isMesh); // Terrain only: towers are ordinary meshes
-    const climbing = climber.active || (moveF > 0 && climber.tryGrab(rock));
+    const stood = this.isGrounded;
+    const grabbed = !climber.active && moveF > 0 && climber.tryGrab(rock);
+    if (grabbed && stood) this._rememberSafePos(meshes);
+    const climbing = climber.active;
     if (climbing) climber.update(dt, rock, moveF, moveR);
-    this._jolt *= Math.exp(-dt * 11);
+    climber.updateHead(dt, rock);
+    this._jolt *= Math.exp(-dt * 8);
     this.picks.update(dt, this, rock, (side) => {
       this._jolt = 1;
       this._joltSide = side;
