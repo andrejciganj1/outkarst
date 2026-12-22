@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { SPAWN_X, SPAWN_Z, SANCTUM_X, SANCTUM_Z, TERRAIN_CFG } from './terrainMath.js';
+import { SPAWN_X, SPAWN_Z, SANCTUM_X, SANCTUM_Z, TERRAIN_CFG, REGIONS } from './terrainMath.js';
 
 // 4-Ring Nested GPU-Resident Clipmap 3D Volumetric Terrain Engine
 // Runs WGSL Compute Passes (2D column prepass -> 3D SDF -> 2-pass thin-sheet pruner ->
@@ -491,6 +491,35 @@ fn applyGroundMask(@builtin(global_invocation_id) gid: vec3<u32>) {
 }
 
 // Pass 3: Naive Surface Nets Vertex Placement (terrain-following -> world Y)
+fn densityAt(p: vec3<i32>) -> f32 {
+  let q = vec3<u32>(clamp(p, vec3<i32>(0), vec3<i32>(params.dims.xyz) - 1));
+  return clamp(densityB[(q.z * params.dims.y + q.y) * params.dims.x + q.x], -1.0, 1.0);
+}
+
+// Unit vector (octahedral, 2 x 11 bits) in one float, always >= 1 so 0 can still mean "no vertex"
+fn packNormal(n: vec3<f32>) -> f32 {
+  let p = n / (abs(n.x) + abs(n.y) + abs(n.z) + 1e-6);
+  let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), p.xz >= vec2<f32>(0.0));
+  let o = select((1.0 - abs(p.zx)) * s, p.xz, p.y >= 0.0);
+  let q = round((o * 0.5 + 0.5) * 2047.0);
+  return q.x * 2048.0 + q.y + 1.0;
+}
+
+fn unpackNormal(v: f32) -> vec3<f32> {
+  let u = u32(v - 1.0);
+  let o = vec2<f32>(f32(u / 2048u), f32(u % 2048u)) / 2047.0 * 2.0 - 1.0;
+  let y = 1.0 - abs(o.x) - abs(o.y);
+  let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), o >= vec2<f32>(0.0));
+  let xz = select((1.0 - abs(o.yx)) * s, o, y >= 0.0);
+  return normalize(vec3<f32>(xz.x, y, xz.y));
+}
+
+// Colour in one float (3 x 8 bits, square-root encoded). It is the same at all three corners of a triangle.
+fn packColor(c: vec3<f32>) -> f32 {
+  let q = round(sqrt(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0))) * 255.0);
+  return q.x * 65536.0 + q.y * 256.0 + q.z;
+}
+
 @compute @workgroup_size(4, 4, 4)
 fn computeVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gx = params.dims.x;
@@ -560,36 +589,57 @@ fn computeVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
   let yStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
   let localY = ${LOCAL_Y_MIN.toFixed(1)} + (f32(gid.y) + avg.y) * yStep;
 
-  cellVerts[cIdx] = vec4<f32>(vx, mY + localY, vz, 1.0);
+  // Smooth normal from the density field over two voxels, for shading only. The lattice follows macroY, so its slope
+  // has to be taken out of the horizontal part.
+  let base = vec3<i32>(gid) + vec3<i32>(round(avg));
+  let slopeY = (densityAt(base + vec3<i32>(0, 1, 0)) - densityAt(base - vec3<i32>(0, 1, 0))) / (2.0 * yStep);
+  let slopeX = (densityAt(base + vec3<i32>(1, 0, 0)) - densityAt(base - vec3<i32>(1, 0, 0))) / (2.0 * params.origin.z);
+  let slopeZ = (densityAt(base + vec3<i32>(0, 0, 1)) - densityAt(base - vec3<i32>(0, 0, 1))) / (2.0 * params.origin.z);
+  let macroX = (c10.a.x + c11.a.x - c00.a.x - c01.a.x) / (2.0 * params.origin.z);
+  let macroZ = (c01.a.x + c11.a.x - c00.a.x - c10.a.x) / (2.0 * params.origin.z);
+  let n = -vec3<f32>(slopeX - slopeY * macroX, slopeY, slopeZ - slopeY * macroZ);
+
+  cellVerts[cIdx] = vec4<f32>(vx, mY + localY, vz, packNormal(n / max(length(n), 1e-6)));
 }
 
-fn shadeColor(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> vec3<f32> {
-  let n = normalize(cross(b - a, c - a));
-  let avgY = (a.y + b.y + c.y) / 3.0;
-  let avgZ = (a.z + b.z + c.z) / 3.0;
-  let yNorm = clamp(avgY / 950.0, 0.0, 1.0);
-  let strata = 0.88 + 0.14 * sin(avgY * 0.18);
+// Same as regionTint in terrainMath.js: x = warm, y = ash
+fn regionTint(x: f32, z: f32) -> vec2<f32> {
+  let zw = z + fbm2(x * 0.0011 + 21.3, z * 0.0011 - 6.1, 3) * ${REGIONS.WANDER.toFixed(1)};
+  let fade = ${REGIONS.FADE.toFixed(1)};
+  let warmMin = ${REGIONS.WARM_MIN.toFixed(1)};
+  let warmMax = ${REGIONS.WARM_MAX.toFixed(1)};
+  let ashMax = ${REGIONS.ASH_MAX.toFixed(1)};
+  return vec2<f32>(
+    smoothstep(warmMin - fade, warmMin + fade, zw) * (1.0 - smoothstep(warmMax - fade, warmMax + fade, zw)),
+    1.0 - smoothstep(ashMax - fade, ashMax + fade, zw)
+  );
+}
 
-  // Linear RGB matching Three.js sRGB hex palette (0x69707d, 0x3a3f4c, 0x1e222e, 0x8a5b42, 0x212d38, 0x262832)
+fn shadeColor(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, smoothN: vec3<f32>) -> vec3<f32> {
+  // Mostly the smooth normal: facets alone turn the steps of the 5m grid into rows of coloured tiles
+  let n = normalize(normalize(cross(b - a, c - a)) * 0.35 + smoothN);
+  let mid = (a + b + c) / 3.0;
+  let yNorm = clamp(mid.y / 950.0, 0.0, 1.0);
+  let strata = 0.88 + 0.14 * sin(mid.y * 0.18);
+  let region = regionTint(mid.x, mid.z);
+
+  // Linear RGB
   let cFloor = vec3<f32>(0.141, 0.162, 0.205);
-  let cWall  = vec3<f32>(0.042, 0.050, 0.072);
-  let cUnder = vec3<f32>(0.013, 0.016, 0.027);
+  let cWall  = vec3<f32>(0.056, 0.065, 0.090);
+  let cUnder = vec3<f32>(0.036, 0.042, 0.062);
   let cWarm  = vec3<f32>(0.254, 0.105, 0.054);
   let cDeep  = vec3<f32>(0.016, 0.026, 0.039);
   let cAsh   = vec3<f32>(0.020, 0.021, 0.032);
 
-  var col = vec3<f32>(0.0);
-  if (n.y > 0.55) {
-    col = mix(cDeep, cFloor, min(1.0, yNorm * 1.1 + 0.3));
-    if (avgZ > 1500.0 && avgZ < 6800.0) { col = mix(col, cWarm, 0.52); }
-    else if (avgZ < -4000.0) { col = mix(col, cAsh, 0.55); }
-  } else if (n.y < -0.35) {
-    col = cUnder;
-  } else {
-    col = mix(cDeep, cWall, yNorm) * strata;
-    if (avgZ > 1500.0 && avgZ < 6800.0) { col = mix(col, cWarm, 0.35); }
-  }
-  return col;
+  var top = mix(cDeep, cFloor, min(1.0, yNorm * 1.1 + 0.3));
+  top = mix(top, cWarm, 0.52 * region.x);
+  top = mix(top, cAsh, 0.55 * region.y);
+  var wall = mix(cDeep, cWall, min(1.0, yNorm + 0.25)) * strata;
+  wall = mix(wall, cWarm, 0.35 * region.x);
+  let under = mix(cUnder, cWarm, 0.12 * region.x);
+
+  let col = mix(under, wall, smoothstep(-0.65, -0.05, n.y));
+  return mix(col, top, smoothstep(0.22, 0.88, n.y));
 }
 
 fn emitQuad(va: vec4<f32>, vb: vec4<f32>, vc: vec4<f32>, vd: vec4<f32>, flip: bool) {
@@ -603,15 +653,22 @@ fn emitQuad(va: vec4<f32>, vb: vec4<f32>, vc: vec4<f32>, vd: vec4<f32>, flip: bo
   let p3 = select(vd.xyz, vc.xyz, flip);
   let p4 = select(vc.xyz, vd.xyz, flip);
 
-  let c1 = vec4<f32>(shadeColor(p0, p1, p2), 1.0);
-  let c2 = vec4<f32>(shadeColor(p0, p4, p3), 1.0);
+  let n0 = unpackNormal(va.w);
+  let n1 = unpackNormal(select(vb.w, vc.w, flip));
+  let n2 = unpackNormal(select(vc.w, vb.w, flip));
+  let n3 = unpackNormal(select(vd.w, vc.w, flip));
+  let n4 = unpackNormal(select(vc.w, vd.w, flip));
 
-  outPos[base + 0u] = vec4<f32>(p0, 1.0); outCol[base + 0u] = c1;
-  outPos[base + 1u] = vec4<f32>(p1, 1.0); outCol[base + 1u] = c1;
-  outPos[base + 2u] = vec4<f32>(p2, 1.0); outCol[base + 2u] = c1;
-  outPos[base + 3u] = vec4<f32>(p0, 1.0); outCol[base + 3u] = c2;
-  outPos[base + 4u] = vec4<f32>(p4, 1.0); outCol[base + 4u] = c2;
-  outPos[base + 5u] = vec4<f32>(p3, 1.0); outCol[base + 5u] = c2;
+  // x = packed colour, yzw = smooth normal (see terrainMaterial.js)
+  let c1 = packColor(shadeColor(p0, p1, p2, (n0 + n1 + n2) / 3.0));
+  let c2 = packColor(shadeColor(p0, p4, p3, (n0 + n4 + n3) / 3.0));
+
+  outPos[base + 0u] = vec4<f32>(p0, 1.0); outCol[base + 0u] = vec4<f32>(c1, n0);
+  outPos[base + 1u] = vec4<f32>(p1, 1.0); outCol[base + 1u] = vec4<f32>(c1, n1);
+  outPos[base + 2u] = vec4<f32>(p2, 1.0); outCol[base + 2u] = vec4<f32>(c1, n2);
+  outPos[base + 3u] = vec4<f32>(p0, 1.0); outCol[base + 3u] = vec4<f32>(c2, n0);
+  outPos[base + 4u] = vec4<f32>(p4, 1.0); outCol[base + 4u] = vec4<f32>(c2, n4);
+  outPos[base + 5u] = vec4<f32>(p3, 1.0); outCol[base + 5u] = vec4<f32>(c2, n3);
 }
 
 // Pass 4: Emit Quads directly into Three.js StorageBufferAttributes (skips inner finer ring hole!)

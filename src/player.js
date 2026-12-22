@@ -192,7 +192,44 @@ export class Player {
     this.releaseGrapple(false);
     this.grappleCooldown = 0;
     this.world.ensureChunksAround(this.position.x, this.position.z);
+    if (!hasCustom || !Number.isFinite(customSpawn.y)) this._snapToFloor();
     this._syncCamera(0);
+  }
+
+  // Heights of the collision surfaces straight above/below (x, z): floors face up, ceilings face down
+  _surfacesAt(x, z, meshes, dir) {
+    this._rayOrigin.set(x, dir.y < 0 ? 5000 : -5000, z);
+    this.raycaster.set(this._rayOrigin, dir);
+    this.raycaster.near = 0;
+    this.raycaster.far = Infinity;
+    return this.raycaster.intersectObjects(meshes, false)
+      .filter((h) => h.face.normal.y * dir.y < 0)
+      .map((h) => h.point.y);
+  }
+
+  // The surface estimate can be metres off the mesh, so start on the nearest real floor
+  _snapToFloor() {
+    const { x, y, z } = this.position;
+    const floors = this._surfacesAt(x, z, this.world.getCollisionMeshesNear(x, z), this._downDir);
+    if (floors.length === 0) return;
+    this.position.y = floors.reduce((best, f) => (Math.abs(f - y) < Math.abs(best - y) ? f : best));
+  }
+
+  // Floors only stop the player from above, so anyone inside rock (terrain streamed in late, a bad spawn or save)
+  // would drop to the bottom of the world. Inside rock, the next surface overhead is a floor, not a ceiling.
+  _escapeRock(meshes) {
+    const { x, y, z } = this.position;
+    let exit = Infinity;
+    // Two probes, so a ray slipping between two triangles cannot trigger it
+    for (const offset of [0.31, 0]) {
+      const above = (list) => Math.min(...list.filter((v) => v > y + 0.25));
+      exit = above(this._surfacesAt(x + offset, z + offset, meshes, this._downDir));
+      if (exit === Infinity || exit > above(this._surfacesAt(x + offset, z + offset, meshes, this._upDir)) - 0.05) return;
+    }
+    this.releaseGrapple(false);
+    this.position.y = exit;
+    this.velocity.set(0, 0, 0);
+    this.isGrounded = true;
   }
 
   _findGrappleTarget(outPoint) {
@@ -536,6 +573,8 @@ export class Player {
     }
 
     this.isGrounded = groundedThisFrame;
+
+    if (!this.isGrounded) this._escapeRock(collisionMeshes);
 
     // Safety bedrock floor fallback if chunk is still streaming in (below deepest -155m karst chasms)
     const bedrockY = getMacroElevation(this.position.x, this.position.z) - 165;

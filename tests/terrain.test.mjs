@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
+import * as THREE from 'three/webgpu';
+import { ChunkCollider } from '../src/collision.js';
 import {
   buildCollisionChunks, CHUNK_WORLD_SIZE, findTopSurfaceY, sampleWorldDensity, SPAWN_X, SPAWN_Z,
 } from '../src/terrainMath.js';
@@ -37,4 +39,17 @@ test('there is solid ground at the spawn point', () => {
   const y = findTopSurfaceY(SPAWN_X, SPAWN_Z);
   assert.ok(sampleWorldDensity(SPAWN_X, y - 2, SPAWN_Z) > 0);
   assert.ok(sampleWorldDensity(SPAWN_X, y + 2, SPAWN_Z) <= 0);
+});
+
+test('findTopSurfaceY lands on the collision mesh, on open floors and in rough rock', () => {
+  // Tower sites that used to hover 12m up or sink 7m into the rock, and a spot where the player spawned inside rock
+  for (const [x, z] of [[-380, 1850], [240, -5450], [640, 8420], [85, 9720], [540, 4850]]) {
+    const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
+    const [{ positions }] = buildCollisionChunks(cx, cz);
+    const collider = new ChunkCollider(cx, cz, positions);
+    const ray = new THREE.Raycaster(new THREE.Vector3(x, 5000, z), new THREE.Vector3(0, -1, 0));
+    const y = findTopSurfaceY(x, z);
+    const error = Math.min(...ray.intersectObject(collider).map((h) => Math.abs(h.point.y - y)));
+    assert.ok(error < 1.5, `${x},${z}: ${error.toFixed(1)}m from the nearest floor`);
+  }
 });

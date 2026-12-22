@@ -172,6 +172,12 @@ async function playCheck(page) {
   if (Math.hypot(after.x - before.x, after.z - before.z) < 3) problems.push('W does not move the player');
   if (Math.abs(after.y - before.y) > 40) problems.push(`player fell from y=${before.y} to y=${after.y}`);
 
+  // Pushed inside the rock, the player must come back up instead of falling to the bottom of the world
+  await page.evaluate('__outkarst.player.position.y -= 6; __outkarst.player.isGrounded = false;');
+  await sleep(300);
+  const rescued = await pos();
+  if (Math.abs(rescued.y - after.y) > 2) problems.push(`stuck in rock: put 6m under y=${after.y}, ended at y=${rescued.y}`);
+
   // Cross chunk borders faster than the workers can build, then come back: every chunk must still load
   const loaded = await page.evaluate(`(async () => {
     const { collision } = __outkarst.world;
