@@ -9,24 +9,34 @@ Guide for AI coding agents working in this repository.
 ## Commands
 
 ```bash
-npm install      # Install dependencies (three, vite)
-npm run dev      # Start Vite dev server (default port 5173)
-npm run build    # Build multi-page production bundle into dist/
-npm run preview  # Preview dist/ locally
+npm run dev      # Vite dev server (port 5173)
+npm run check    # ESLint + unit tests + production build (~5s). Run before every commit; CI runs the same.
+npm run verify   # Live WebGPU check in headless Chrome (~35s): errors, CPU/GPU parity, frame cost, screenshots
 ```
+
+## Workflow
+
+1. `npm run check` after any change. `npm run verify` as well after touching shaders, materials, terrain, collision, the player or boot; then **look at** the screenshots in `.verify/`.
+2. While iterating, verify one scene (`npm run verify -- canyon`) or any spot (`npm run verify -- --at=x,z,yaw,pitch`). `--json` adds sample coordinates of mismatched terrain.
+3. For anything else at runtime, open `?debug=1` and use `window.__outkarst` (`player`, `world`, `watcher`, `laserTowers`, `parity()`, `frameStats()`).
+4. **Pushing to `main` deploys to the public site.** CI cannot run `verify` (no GPU), so run it locally first, once with `--dist` to test the built bundle.
+5. Known problems and next steps live in `ROADMAP.md`. Update it when you finish or discover something.
 
 ## Architecture
 
-- `index.html` / `src/main.js` / `src/style.css` — Entry point, `THREE.WebGPURenderer` (`three/webgpu` + `three/tsl`), cosmic nebula sky dome, starfield, Neutron Star Pulsar (TSL accretion disk + polar jets), staged async boot (`bootGame`), HUD, save/load (`localStorage` key `outkarst_save_v4`), and main loop.
+- `index.html` / `src/main.js` / `src/style.css` — Entry point, `THREE.WebGPURenderer` (`three/webgpu` + `three/tsl`), staged async boot (`bootGame`), HUD, save/load (`localStorage` key `outkarst_save_v4`), and main loop.
+- `src/sky.js` — Nebula background, starfield, dust motes and Neutron Star Pulsar with its light (TSL accretion disk + polar jets).
+- `src/collision.js` — `CollisionCache` streams the 3x3 collision chunks around the player from 2 Web Workers; `ChunkCollider` is a grid-accelerated raycast target (~10x cheaper than `THREE.Mesh`).
+- `src/debug.js` — `window.__outkarst`, loaded only with `?debug=1`. `tools/verify.mjs` drives it.
 - `src/gpuTerrain.js` / `src/terrainMath.js` / `src/chunkWorker.js` / `src/volumetricWorld.js` — Core 20 km WebGPU 3D volumetric terrain engine:
   - **Bit-exact 32-bit integer hash (`hashU32`)** shared between CPU (`terrainMath.js`) and GPU (`gpuTerrain.js`) so collision, spawn, towers, minimap, and GPU visuals generate the exact same 4-layer karst world.
   - `gpuTerrain.js`: **4-Ring GPU-Resident Clipmap** running WGSL compute passes (2D column prepass → 3D SDF → 2-pass thin-sheet/spike pruner → GPU parallel bedrock grounding → Surface Nets → `drawIndirect` directly into Three.js `StorageBufferAttribute` + `IndirectStorageBufferAttribute`, zero CPU readback):
     - `Ring 0`: `128×124×128` (`5m` isotropic voxels, `castShadow + receiveShadow`) — exact `5m` lattice match to CPU collision.
-    - `Ring 1`: `128×56×128` (`15m` voxels, `receiveShadow`, skips Ring 0 hole).
+    - `Ring 1`: `128×84×128` (`15m` XZ, ~7.4m Y, `castShadow + receiveShadow`, skips Ring 0 hole).
     - `Ring 2`: `128×52×128` (`45m` voxels, skips Ring 1 hole).
     - `Ring 3`: `128×52×128` (`140m` voxels, ~17.8 km diameter, skips Ring 2 hole).
-  - `volumetricWorld.js`: Combines `GPUClipmapTerrain`, a TSL `macroMesh` far horizon (`7.8 km -> 9.2 km` fade), and a lightweight invisible `3×3` `LOD0` CPU collision proxy (2 Web Workers running `collisionOnly = true`).
-- `src/player.js` — First-person controller with low-gravity jumping, `Q`/`E` lean-peek, sprint/stamina, Speed Surge buff, flashlight, and substepped mesh collision (swept downward floor raycast + dual-height waist/eye horizontal raycasts + ceiling raycast).
+  - `volumetricWorld.js`: Combines `GPUClipmapTerrain`, a TSL `macroMesh` far horizon (`7.8 km -> 9.2 km` fade), crystals, Speed Surge buffs, the Sanctum, and the collision lookups.
+- `src/player.js` — First-person controller with a short hop, 85m Grappling Hook (LMB, Space vaults), `Q`/`E` lean-peek, sprint/stamina, Speed Surge buff, flashlight, and substepped mesh collision (swept downward floor raycast + dual-height waist/eye horizontal raycasts + ceiling raycast).
 - `src/watcher.js` — **The Arbiter** (floating inverted obsidian pylon + Astral Prism octahedron + 3 gyroscopic rings + TSL Fresnel searchlight cone + continuous angular turning + 3D volumetric LOS).
 - `src/towers.js` — 28 climbable Laser Sentinel Towers (shared geometries, 4-sided spiral ramps, spatial collision registration, thin predictive+spread lasers, `G`/LMB disable).
 - `src/minimap.js` — Circular North-up Shadow Minimap (`M`), pre-baked `256×256` macro elevation + Arbiter shadow raymarch.
@@ -38,11 +48,12 @@ npm run preview  # Preview dist/ locally
 - **No `R` restart hotkey**: Intentionally omitted to prevent accidental run resets.
 - **Original IP only**: Keep all entity names and visuals original (The Arbiter / Astral Prism / Sanctum — no Tolkien/LOTR terminology).
 - **Single source of truth between CPU & GPU terrain**: Always keep `hashU32` / `hash2` / `hash3`, `SPAWN_X`/`SPAWN_Z`, `SANCTUM_X`/`SANCTUM_Z`, and the Ring 0 terrain-following `5.0m` `localY` lattice (`-165 + k * 5.0` + bilinear `macroY`) strictly synchronized between `terrainMath.js` and `gpuTerrain.js` (import constants into `gpuTerrain.js` — never hardcode copies in WGSL). Any drift shifts CPU collision relative to GPU visuals and causes floating or clipping.
-- **Collision matches rendered meshes**: Do not add raw `sampleWorldDensity` collision push-out in `player.js` — pruned thin sheets and erased floating blobs still have raw density `> 0` and would create invisible mid-air walls/floors.
+- **Collision matches rendered meshes**: Do not use raw `sampleWorldDensity` for collision push-out or grapple targets in `player.js` — pruned thin sheets and erased floating blobs still have raw density `> 0` and would create invisible mid-air walls/floors.
 - **`three@0.170.0` WebGPU/TSL gotchas**:
   - Do not read `normalWorld` on `terrainMat` (`flatShading: true` without a `normal` vertex attribute); use `positionWorld` / `vertexColor()` instead.
   - Avoid `scene.fogNode` referencing `positionWorld` (breaks `Sprite`/`Points` shader compile in r170); use `THREE.FogExp2`.
   - `three/addons/tsl/display/BloomNode.js` in r170 imports `PostProcessingUtils` from `'three'` instead of `'three/webgpu'` (causes duplicate-module black screen in Vite dev unless Three.js is upgraded).
-- **Live WebGPU verification**: After any shader, material, TSL, renderer, or terrain geometry change, do not rely on `npm run build` alone — verify the live page in headless Chrome with Metal WebGPU (`--headless=new --enable-unsafe-webgpu --use-angle=metal` + CDP) to confirm zero console/WGSL errors and inspect a captured screenshot before reporting the fix.
-- **Debug URL Spawn & 1m Calibration Cube**: Use `?x=<x>&y=<y>&z=<z>&yaw=<deg>&pitch=<deg>&autostart=1` (or `?pos=x,y,z` / omit `y` for surface auto-place) to spawn directly at any bug coordinate without overwriting `localStorage` saves. When active, a magenta **1m × 1m × 1m calibration cube** is raycasted onto the CPU collision floor 4.5m ahead — if the cube floats above or sinks into the visual terrain, CPU collision and GPU terrain have diverged.
+- **Collision grounding needs neighbours**: `buildCollisionChunks` samples a one-chunk margin (`GROUNDING_MARGIN`) so rock anchored in the next chunk stays solid. Shrinking it makes visible cliffs intangible (once 40% of the canyon). `npm run verify` fails above 0.5% mismatch.
+- **Changing the world is a breaking change**: saves hold absolute coordinates. A golden-hash test guards the density field; if the change is deliberate, update the hash and bump `SAVE_KEY`.
+- **Debug URL Spawn & 1m Calibration Cube**: Use `?x=<x>&y=<y>&z=<z>&yaw=<deg>&pitch=<deg>&autostart=1` (or `?pos=x,y,z` / omit `y` for surface auto-place) to spawn directly at any bug coordinate without overwriting `localStorage` saves. Add `&box=1` for a magenta **1m calibration cube** raycasted onto the CPU collision floor 4.5m ahead — if the cube floats above or sinks into the visual terrain, CPU collision and GPU terrain have diverged.
 - **GitHub Pages compatibility**: Keep `base: './'` in `vite.config.js` and relative links (`./index.html`) so both root and `/<repo>/` subpath hosting work cleanly.

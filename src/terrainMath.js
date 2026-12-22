@@ -30,6 +30,8 @@ export const TERRAIN_CFG = {
   KARST_DEPTH: 1.40,  // Layer 2B: Variable karst carving depth (floor)
   RUGGED_VAR: 1.50,   // Layer 2C: Large-scale smooth <-> rugged zones
   VERT_MULT: 1.20,    // Verticality multiplier
+  FLOOR_CUTOFF: 12.0, // Below karstFloor - this: always rock (both CPU & GPU skip the density evaluation)
+  CEIL_CUTOFF: 14.0,  // Above localCeiling + this: always air
 };
 
 const SEED = TERRAIN_CFG.SEED;
@@ -267,8 +269,8 @@ export function sampleColumnContext(x, z) {
 export function sampleWorldDensityWithColumn(x, y, z, col, includeFineDetails = true) {
   const localY = y - col.macroY;
   if (col.inSanctum) return (10 - localY) * 0.15;
-  if (localY <= col.karstFloor - 18) return 2.5;
-  if (localY >= col.localCeiling + 22) return -1.8;
+  if (localY <= col.karstFloor - TERRAIN_CFG.FLOOR_CUTOFF) return 2.5;
+  if (localY >= col.localCeiling + TERRAIN_CFG.CEIL_CUTOFF) return -1.8;
 
   const { vert, proximityCalm, localCeiling, karstFloor, rugged, strataPhase, shaftCarve, openMask, valleyFloor } = col;
   const slabThickness = Math.max(35, localCeiling - karstFloor);
@@ -461,14 +463,22 @@ let _bfsBuf = new Int32Array(0);
 let _vertIdxBuf = new Int32Array(0);
 const _cornerVals = new Float32Array(8);
 
-// Builds an invisible LOD0 CPU collision proxy chunk aligned 1:1 to GPU Ring 0's terrain-following 5m localY lattice!
-export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ = CELLS_XZ, cellsYBase = CELLS_Y) {
-  const chunkSize = cellsXZ * voxelSize;
-  const originX = cx * chunkSize;
-  const originZ = cz * chunkSize;
+// Extra voxels sampled around the requested chunks so grounding sees the neighbouring rock that anchors a cliff
+// or arch. Without it, GPU-visible terrain silently loses its collision. One full chunk; more changes nothing.
+export const GROUNDING_MARGIN = CELLS_XZ;
 
-  const sx = cellsXZ + 2;
-  const sz = cellsXZ + 2;
+// Builds the invisible CPU collision proxy for n x n chunks starting at (cx, cz), aligned 1:1 to GPU Ring 0's
+// terrain-following 5m localY lattice. Returns [{ cx, cz, positions }]; positions is null for an empty chunk.
+// Building several chunks in one call shares the grounding margin, so it is much cheaper than n*n calls.
+export function buildCollisionChunks(cx, cz, n = 1, margin = GROUNDING_MARGIN) {
+  const voxelSize = VOXEL_SIZE;
+  const cellsXZ = CELLS_XZ * n;
+  const pad = margin + 1;
+  const originX = cx * CHUNK_WORLD_SIZE;
+  const originZ = cz * CHUNK_WORLD_SIZE;
+
+  const sx = cellsXZ + 2 * pad;
+  const sz = sx;
   const colCount = sx * sz;
   const cols = new Array(colCount);
 
@@ -476,10 +486,10 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   let minFloor = Infinity;
   let maxTop = -Infinity;
   for (let iz = 0; iz < sz; iz++) {
-    const wz = originZ + (iz - 1) * voxelSize;
+    const wz = originZ + (iz - pad) * voxelSize;
     const row = iz * sx;
     for (let ix = 0; ix < sx; ix++) {
-      const wx = originX + (ix - 1) * voxelSize;
+      const wx = originX + (ix - pad) * voxelSize;
       const col = sampleColumnContext(wx, wz);
       cols[row + ix] = col;
       if (col.karstFloor < minFloor) minFloor = col.karstFloor;
@@ -490,7 +500,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   // Align localY to GPU Ring 0's exact (LOCAL_Y_MIN + k * 5.0) terrain-following lattice!
   const yMin = TERRAIN_CFG.LOCAL_Y_MIN;
   const baseMacroY = yMin + Math.floor((minFloor - 20.0 - yMin) / voxelSize) * voxelSize;
-  const localCellsY = Math.max(cellsYBase, Math.ceil((maxTop + 36 - baseMacroY) / voxelSize));
+  const localCellsY = Math.max(CELLS_Y, Math.ceil((maxTop + 36 - baseMacroY) / voxelSize));
   const sy = localCellsY + 2;
   const totalVoxels = sx * sy * sz;
 
@@ -506,19 +516,18 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   const colFloorY = _colMacroBuf;
   const strideZ = sx * sy;
   const strideY = sx;
-  const includeFineDetails = voxelSize < 15;
 
   for (let iz = 0; iz < sz; iz++) {
-    const wz = originZ + (iz - 1) * voxelSize;
+    const wz = originZ + (iz - pad) * voxelSize;
     const zOff = iz * strideZ;
     const row = iz * sx;
     for (let ix = 0; ix < sx; ix++) {
-      const wx = originX + (ix - 1) * voxelSize;
+      const wx = originX + (ix - pad) * voxelSize;
       const col = cols[row + ix];
       colFloorY[row + ix] = col.karstFloor;
       for (let iy = 0; iy < sy; iy++) {
         const wy = col.macroY + baseMacroY + (iy - 1) * voxelSize;
-        grid[zOff + iy * strideY + ix] = sampleWorldDensityWithColumn(wx, wy, wz, col, includeFineDetails);
+        grid[zOff + iy * strideY + ix] = sampleWorldDensityWithColumn(wx, wy, wz, col);
       }
     }
   }
@@ -526,37 +535,27 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   // 2-Pass 3D Thin-Sheet / Knife-Edge Pruner (eliminates axial AND diagonal 1-voxel paper ribbons & spikes!)
   {
     const toCarve = [];
-    const isSolidAt = (ix, iy, iz) => {
-      if (ix >= 0 && ix < sx && iy >= 0 && iy < sy && iz >= 0 && iz < sz) {
-        return grid[iz * strideZ + iy * strideY + ix] > 0;
-      }
-      const wx = originX + (ix - 1) * voxelSize;
-      const wz = originZ + (iz - 1) * voxelSize;
-      const nCol = sampleColumnContext(wx, wz);
-      const wy = nCol.macroY + baseMacroY + (iy - 1) * voxelSize;
-      return sampleWorldDensityWithColumn(wx, wy, wz, nCol, includeFineDetails) > 0;
-    };
-
-    const bedrockKeep = Math.max(12, voxelSize * 1.1);
+    const bedrockKeep = 12;
     for (let pass = 0; pass < 2; pass++) {
       toCarve.length = 0;
-      for (let iz = 0; iz < sz; iz++) {
+      // The outermost voxels are left unpruned, exactly like the border of a GPU ring
+      for (let iz = 1; iz < sz - 1; iz++) {
         const zOff = iz * strideZ;
         const row = iz * sx;
-        for (let iy = 1; iy < sy; iy++) {
+        for (let iy = 1; iy < sy - 1; iy++) {
           const wy = baseMacroY + (iy - 1) * voxelSize;
           const yzOff = zOff + iy * strideY;
-          for (let ix = 0; ix < sx; ix++) {
+          for (let ix = 1; ix < sx - 1; ix++) {
             if (wy <= colFloorY[row + ix] + bedrockKeep) continue;
             const idx = yzOff + ix;
             if (grid[idx] <= 0) continue;
 
-            const xm = isSolidAt(ix - 1, iy, iz) ? 1 : 0;
-            const xp = isSolidAt(ix + 1, iy, iz) ? 1 : 0;
-            const ym = isSolidAt(ix, iy - 1, iz) ? 1 : 0;
-            const yp = isSolidAt(ix, iy + 1, iz) ? 1 : 0;
-            const zm = isSolidAt(ix, iy, iz - 1) ? 1 : 0;
-            const zp = isSolidAt(ix, iy, iz + 1) ? 1 : 0;
+            const xm = grid[idx - 1] > 0 ? 1 : 0;
+            const xp = grid[idx + 1] > 0 ? 1 : 0;
+            const ym = grid[idx - strideY] > 0 ? 1 : 0;
+            const yp = grid[idx + strideY] > 0 ? 1 : 0;
+            const zm = grid[idx - strideZ] > 0 ? 1 : 0;
+            const zp = grid[idx + strideZ] > 0 ? 1 : 0;
 
             const thinAxis = (xm === 0 && xp === 0) || (ym === 0 && yp === 0) || (zm === 0 && zp === 0);
             const neighborCount = xm + xp + ym + yp + zm + zp;
@@ -580,7 +579,7 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     let qHead = 0;
     let qTail = 0;
 
-    const bedrockMargin = Math.max(14, voxelSize * 1.15);
+    const bedrockMargin = 14;
     for (let iz = 0; iz < sz; iz++) {
       const zOff = iz * strideZ;
       for (let ix = 0; ix < sx; ix++) {
@@ -612,78 +611,8 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
       if (iz + 1 < sz) { const n = cur + strideZ; if (grid[n] > 0 && !visited[n]) { visited[n] = 1; bfsQueue[qTail++] = n; } }
     }
 
-    const hasSupportBelow = (wx, wy, wz) => {
-      const c = sampleColumnContext(wx, wz);
-      const floorY = c.macroY + c.karstFloor + 8;
-      for (let y = wy; y >= floorY; y -= 12) {
-        if (sampleWorldDensityWithColumn(wx, y, wz, c, false) <= 0) return false;
-      }
-      return true;
-    };
-
-    const minSideAnchorVoxels = 110;
     for (let idx = 0; idx < totalVoxels; idx++) {
-      if (grid[idx] <= 0 || visited[idx]) continue;
-
-      if (!includeFineDetails) {
-        grid[idx] = -0.8;
-        continue;
-      }
-
-      let cHead = 0;
-      let cTail = 0;
-      visited[idx] = 2;
-      bfsQueue[cTail++] = idx;
-      let touchesSideMask = 0;
-      let bSumX = 0, bSumY = 0, bSumZ = 0, bCount = 0;
-
-      while (cHead < cTail) {
-        const cur = bfsQueue[cHead++];
-        const iz = Math.floor(cur / strideZ);
-        const rem = cur - iz * strideZ;
-        const iy = Math.floor(rem / strideY);
-        const ix = rem - iy * strideY;
-
-        let onSide = false;
-        if (ix === 0) { touchesSideMask |= 1; onSide = true; }
-        if (ix === sx - 1) { touchesSideMask |= 2; onSide = true; }
-        if (iz === 0) { touchesSideMask |= 4; onSide = true; }
-        if (iz === sz - 1) { touchesSideMask |= 8; onSide = true; }
-        if (onSide) {
-          bSumX += originX + (ix - 1) * voxelSize;
-          bSumY += cols[iz * sx + ix].macroY + baseMacroY + (iy - 1) * voxelSize;
-          bSumZ += originZ + (iz - 1) * voxelSize;
-          bCount++;
-        }
-
-        if (ix > 0) { const n = cur - 1; if (grid[n] > 0 && !visited[n]) { visited[n] = 2; bfsQueue[cTail++] = n; } }
-        if (ix + 1 < sx) { const n = cur + 1; if (grid[n] > 0 && !visited[n]) { visited[n] = 2; bfsQueue[cTail++] = n; } }
-        if (iy > 0) { const n = cur - strideY; if (grid[n] > 0 && !visited[n]) { visited[n] = 2; bfsQueue[cTail++] = n; } }
-        if (iy + 1 < sy) { const n = cur + strideY; if (grid[n] > 0 && !visited[n]) { visited[n] = 2; bfsQueue[cTail++] = n; } }
-        if (iz > 0) { const n = cur - strideZ; if (grid[n] > 0 && !visited[n]) { visited[n] = 2; bfsQueue[cTail++] = n; } }
-        if (iz + 1 < sz) { const n = cur + strideZ; if (grid[n] > 0 && !visited[n]) { visited[n] = 2; bfsQueue[cTail++] = n; } }
-      }
-
-      let anchored = false;
-      if (touchesSideMask !== 0 && cTail >= minSideAnchorVoxels && bCount > 0) {
-        const bx = bSumX / bCount;
-        const by = bSumY / bCount;
-        const bz = bSumZ / bCount;
-        const dirX = ((touchesSideMask & 2) ? 1 : 0) - ((touchesSideMask & 1) ? 1 : 0);
-        const dirZ = ((touchesSideMask & 8) ? 1 : 0) - ((touchesSideMask & 4) ? 1 : 0);
-        for (const dist of [12, 26, 42]) {
-          if (hasSupportBelow(bx + dirX * dist, by, bz + dirZ * dist)) {
-            anchored = true;
-            break;
-          }
-        }
-      }
-
-      if (!anchored) {
-        for (let k = 0; k < cTail; k++) {
-          grid[bfsQueue[k]] = -0.8;
-        }
-      }
+      if (grid[idx] > 0 && !visited[idx]) grid[idx] = -0.8;
     }
   }
 
@@ -702,13 +631,15 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
   const verts = [];
   const cornerVals = _cornerVals;
 
-  for (let iz = 0; iz < cZ; iz++) {
+  // Quads only reference cells within one voxel of the requested chunks, so the margin needs no vertices
+  const last = pad + cellsXZ;
+  for (let iz = pad - 1; iz < last; iz++) {
     const zOff = iz * strideZ;
     const czOff = iz * cStrideZ;
     for (let iy = 0; iy < cY; iy++) {
       const yzOff = zOff + iy * strideY;
       const cyzOff = czOff + iy * cStrideY;
-      for (let ix = 0; ix < cX; ix++) {
+      for (let ix = pad - 1; ix < last; ix++) {
         const idx = yzOff + ix;
         const v0 = grid[idx];
         const v1 = grid[idx + 1];
@@ -764,18 +695,16 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
           const wy = m0 + (m1 - m0) * az + baseMacroY + (iy - 1 + ay) * voxelSize;
           vertIndex[cyzOff + ix] = verts.length / 3;
           verts.push(
-            originX + (ix - 1 + ax) * voxelSize,
+            originX + (ix - pad + ax) * voxelSize,
             wy,
-            originZ + (iz - 1 + az) * voxelSize
+            originZ + (iz - pad + az) * voxelSize
           );
         }
       }
     }
   }
 
-  if (verts.length === 0) return null;
-
-  const positions = [];
+  let positions = [];
 
   const emitTri = (i0, i1, i2) => {
     positions.push(
@@ -796,45 +725,52 @@ export function buildVolumetricChunkData(cx, cz, voxelSize = VOXEL_SIZE, cellsXZ
     }
   };
 
-  for (let iz = 1; iz <= cellsXZ; iz++) {
-    for (let iy = 1; iy <= localCellsY; iy++) {
-      for (let ix = 1; ix <= cellsXZ; ix++) {
-        const gIdx = iz * strideZ + iy * strideY + ix;
-        const solid0 = grid[gIdx] > 0;
+  const emitChunk = (x0, z0) => {
+    for (let iz = z0; iz < z0 + CELLS_XZ; iz++) {
+      for (let iy = 1; iy <= localCellsY; iy++) {
+        for (let ix = x0; ix < x0 + CELLS_XZ; ix++) {
+          const gIdx = iz * strideZ + iy * strideY + ix;
+          const solid0 = grid[gIdx] > 0;
 
-        if (solid0 !== (grid[gIdx + 1] > 0)) {
-          emitQuad(
-            vertIndex[(iz - 1) * cStrideZ + (iy - 1) * cStrideY + ix],
-            vertIndex[(iz - 1) * cStrideZ + iy * cStrideY + ix],
-            vertIndex[iz * cStrideZ + iy * cStrideY + ix],
-            vertIndex[iz * cStrideZ + (iy - 1) * cStrideY + ix],
-            !solid0
-          );
-        }
-        if (solid0 !== (grid[gIdx + strideY] > 0)) {
-          emitQuad(
-            vertIndex[(iz - 1) * cStrideZ + iy * cStrideY + (ix - 1)],
-            vertIndex[iz * cStrideZ + iy * cStrideY + (ix - 1)],
-            vertIndex[iz * cStrideZ + iy * cStrideY + ix],
-            vertIndex[(iz - 1) * cStrideZ + iy * cStrideY + ix],
-            !solid0
-          );
-        }
-        if (solid0 !== (grid[gIdx + strideZ] > 0)) {
-          emitQuad(
-            vertIndex[iz * cStrideZ + (iy - 1) * cStrideY + (ix - 1)],
-            vertIndex[iz * cStrideZ + (iy - 1) * cStrideY + ix],
-            vertIndex[iz * cStrideZ + iy * cStrideY + ix],
-            vertIndex[iz * cStrideZ + iy * cStrideY + (ix - 1)],
-            !solid0
-          );
+          if (solid0 !== (grid[gIdx + 1] > 0)) {
+            emitQuad(
+              vertIndex[(iz - 1) * cStrideZ + (iy - 1) * cStrideY + ix],
+              vertIndex[(iz - 1) * cStrideZ + iy * cStrideY + ix],
+              vertIndex[iz * cStrideZ + iy * cStrideY + ix],
+              vertIndex[iz * cStrideZ + (iy - 1) * cStrideY + ix],
+              !solid0
+            );
+          }
+          if (solid0 !== (grid[gIdx + strideY] > 0)) {
+            emitQuad(
+              vertIndex[(iz - 1) * cStrideZ + iy * cStrideY + (ix - 1)],
+              vertIndex[iz * cStrideZ + iy * cStrideY + (ix - 1)],
+              vertIndex[iz * cStrideZ + iy * cStrideY + ix],
+              vertIndex[(iz - 1) * cStrideZ + iy * cStrideY + ix],
+              !solid0
+            );
+          }
+          if (solid0 !== (grid[gIdx + strideZ] > 0)) {
+            emitQuad(
+              vertIndex[iz * cStrideZ + (iy - 1) * cStrideY + (ix - 1)],
+              vertIndex[iz * cStrideZ + (iy - 1) * cStrideY + ix],
+              vertIndex[iz * cStrideZ + iy * cStrideY + ix],
+              vertIndex[iz * cStrideZ + iy * cStrideY + (ix - 1)],
+              !solid0
+            );
+          }
         }
       }
     }
-  }
-
-  if (positions.length === 0) return null;
-  return {
-    positions: new Float32Array(positions),
   };
+
+  const chunks = [];
+  for (let j = 0; j < n; j++) {
+    for (let i = 0; i < n; i++) {
+      positions = [];
+      emitChunk(pad + i * CELLS_XZ, pad + j * CELLS_XZ);
+      chunks.push({ cx: cx + i, cz: cz + j, positions: positions.length > 0 ? new Float32Array(positions) : null });
+    }
+  }
+  return chunks;
 }

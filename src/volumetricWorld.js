@@ -15,6 +15,7 @@ import {
   clamp,
 } from 'three/tsl';
 import { GPUClipmapTerrain } from './gpuTerrain.js';
+import { CollisionCache } from './collision.js';
 import {
   WORLD_HALF_X,
   WORLD_HALF_Z,
@@ -23,17 +24,12 @@ import {
   SANCTUM_X,
   SANCTUM_Z,
   SANCTUM_WIN_RADIUS,
-  CELLS_XZ,
-  CELLS_Y,
-  VOXEL_SIZE,
-  CHUNK_WORLD_SIZE,
   getMacroElevation,
   sampleColumnContext,
   sampleWorldDensityWithColumn,
   findTopSurfaceY,
   raymarchWorldDensity,
   estimateApproxSurfaceY,
-  buildVolumetricChunkData,
 } from './terrainMath.js';
 
 export {
@@ -62,19 +58,6 @@ const _cFloor = new THREE.Color(0x69707d);
 const _cWarm = new THREE.Color(0x8a5b42);
 const _cDeep = new THREE.Color(0x212d38);
 const _cAsh = new THREE.Color(0x262832);
-
-function createCollisionMeshFromData(data, mat) {
-  if (!data || !data.positions || data.positions.length === 0) return null;
-  const geo = new THREE.BufferGeometry();
-  geo.setAttribute('position', new THREE.BufferAttribute(data.positions, 3));
-  geo.computeBoundingSphere();
-  const mesh = new THREE.Mesh(geo, mat);
-  mesh.visible = false; // Invisible CPU collision proxy — visual terrain is 100% GPU-resident!
-  mesh.matrixAutoUpdate = false;
-  mesh.updateMatrix();
-  mesh.updateMatrixWorld(true);
-  return mesh;
-}
 
 // =========================================================
 // BUILD THE UNIFIED 20 KM WEBGPU VOLUMETRIC WORLD
@@ -158,76 +141,9 @@ export function buildVolumetricWorld(scene, renderer) {
     scene.add(macroMesh);
   }
 
-  // 3. Lightweight Invisible 3x3 CPU Collision Proxy Cache (exact mesh collision around player only!)
-  const collisionMat = new THREE.MeshBasicMaterial({ visible: false });
-  const collisionChunks = new Map(); // "cx,cz" -> { cx, cz, mesh }
-  const inFlightCol = new Set();
-  const pendingColJobs = [];
+  // 3. Invisible CPU collision proxy (exact mesh collision around the player only)
+  const collision = new CollisionCache();
   const extraSolidGroups = [];
-  let lastColCx = NaN;
-  let lastColCz = NaN;
-
-  const colWorkers = [];
-  const idleColWorkers = [];
-  for (let i = 0; i < 2; i++) {
-    const w = new Worker(new URL('./chunkWorker.js', import.meta.url), { type: 'module' });
-    w.onmessage = (e) => {
-      const { cx, cz, key, positions } = e.data;
-      inFlightCol.delete(key);
-      if (Math.abs(cx - lastColCx) <= 2 && Math.abs(cz - lastColCz) <= 2 && !collisionChunks.has(key)) {
-        const mesh = createCollisionMeshFromData(positions ? { positions } : null, collisionMat);
-        collisionChunks.set(key, { cx, cz, mesh });
-      }
-      if (pendingColJobs.length > 0) {
-        const next = pendingColJobs.shift();
-        w.postMessage(next);
-      } else {
-        idleColWorkers.push(w);
-      }
-    };
-    colWorkers.push(w);
-    idleColWorkers.push(w);
-  }
-
-  function updateCollisionCache(x, z, syncImmediate = false) {
-    const curCx = Math.floor(x / CHUNK_WORLD_SIZE);
-    const curCz = Math.floor(z / CHUNK_WORLD_SIZE);
-    if (!syncImmediate && curCx === lastColCx && curCz === lastColCz) return;
-    lastColCx = curCx;
-    lastColCz = curCz;
-
-    // Unload far collision chunks (> 2 chunks away)
-    for (const [key, rec] of collisionChunks.entries()) {
-      if (Math.abs(rec.cx - curCx) > 2 || Math.abs(rec.cz - curCz) > 2) {
-        if (rec.mesh) rec.mesh.geometry.dispose();
-        collisionChunks.delete(key);
-      }
-    }
-
-    pendingColJobs.length = 0;
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) {
-        const cx = curCx + dx;
-        const cz = curCz + dz;
-        const key = `${cx},${cz}`;
-        if (collisionChunks.has(key)) continue;
-
-        if (syncImmediate) {
-          const data = buildVolumetricChunkData(cx, cz, VOXEL_SIZE, CELLS_XZ, CELLS_Y);
-          const mesh = createCollisionMeshFromData(data, collisionMat);
-          collisionChunks.set(key, { cx, cz, mesh });
-        } else if (!inFlightCol.has(key)) {
-          inFlightCol.add(key);
-          const job = { cx, cz, key, voxelSize: VOXEL_SIZE, cellsXZ: CELLS_XZ, cellsYBase: CELLS_Y };
-          if (idleColWorkers.length > 0) {
-            idleColWorkers.pop().postMessage(job);
-          } else {
-            pendingColJobs.push(job);
-          }
-        }
-      }
-    }
-  }
 
   // 4. Fluorescent Green Subterranean Crystals (1 InstancedMesh = 255 shards!) + 3 Pooled Green PointLights
   const crystalLightAnchors = [];
@@ -386,6 +302,8 @@ export function buildVolumetricWorld(scene, renderer) {
   const _bestCrystalA = [null, null, null];
 
   return {
+    gpuTerrain,
+    collision,
     speedBuffs,
     mapFeatures,
     altar,
@@ -408,15 +326,7 @@ export function buildVolumetricWorld(scene, renderer) {
       return list;
     },
     getCollisionMeshesNear(x, z) {
-      const curCx = Math.floor(x / CHUNK_WORLD_SIZE);
-      const curCz = Math.floor(z / CHUNK_WORLD_SIZE);
-      const list = [];
-      for (let dz = -1; dz <= 1; dz++) {
-        for (let dx = -1; dx <= 1; dx++) {
-          const rec = collisionChunks.get(`${curCx + dx},${curCz + dz}`);
-          if (rec?.mesh) list.push(rec.mesh);
-        }
-      }
+      const list = collision.meshesNear(x, z);
       for (let i = 0; i < extraSolidGroups.length; i++) {
         const g = extraSolidGroups[i];
         const dx = x - g.x;
@@ -431,7 +341,7 @@ export function buildVolumetricWorld(scene, renderer) {
     ensureChunksAround(x, z) {
       uPlayerPos.value.set(x, 0, z);
       gpuTerrain.update(x, z, false);
-      updateCollisionCache(x, z, true);
+      collision.loadNow(x, z);
     },
     update(dt, elapsed, playerPos) {
       updateTick++;
@@ -445,7 +355,7 @@ export function buildVolumetricWorld(scene, renderer) {
         const pz = playerPos.z;
         uPlayerPos.value.copy(playerPos);
         gpuTerrain.update(px, pz, false);
-        updateCollisionCache(px, pz, false);
+        collision.update(px, pz);
 
         if (updateTick % 5 === 0) {
           const maxD2 = 220 * 220;

@@ -1,6 +1,5 @@
 import { getMacroElevation, SANCTUM_POS } from './volumetricWorld.js';
 import { EYE_POS, WATCHER_REACH } from './watcher.js';
-import { TOWER_RANGE } from './towers.js';
 
 const MAP_WORLD_X = 14000;
 const MAP_WORLD_Z = 22400;

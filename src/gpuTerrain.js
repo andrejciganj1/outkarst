@@ -252,8 +252,8 @@ fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
     densityA[idx] = (10.0 - localY) * 0.15;
     return;
   }
-  if (localY <= karstFloor - 12.0) { densityA[idx] = 2.5; return; }
-  if (localY >= localCeiling + 14.0) { densityA[idx] = -1.8; return; }
+  if (localY <= karstFloor - ${TERRAIN_CFG.FLOOR_CUTOFF.toFixed(1)}) { densityA[idx] = 2.5; return; }
+  if (localY >= localCeiling + ${TERRAIN_CFG.CEIL_CUTOFF.toFixed(1)}) { densityA[idx] = -1.8; return; }
 
   let x = params.origin.x + f32(gid.x) * params.origin.z;
   let z = params.origin.y + f32(gid.z) * params.origin.z;
