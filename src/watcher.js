@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { uniform, uv, normalView, positionViewDirection, dot, max, pow, smoothstep } from 'three/tsl';
+import { mix, shadow, uniform, uv, vec3, normalView, positionViewDirection, dot, max, pow, smoothstep } from 'three/tsl';
 import { rockBetween } from './collision.js';
 import { BurningGround } from './burn.js';
 import { Crown } from './crown.js';
@@ -96,23 +96,23 @@ export class Watcher {
     this.apertureGroup = new THREE.Group();
     this.root.add(this.apertureGroup);
 
-    this.lensMat = new THREE.MeshBasicMaterial({
-      color: 0xfff0c2,
-      side: THREE.DoubleSide,
-      fog: false,
-    });
-    this.shutterMat = new THREE.MeshStandardMaterial({
-      color: 0x14151d, emissive: 0xff7a2a, emissiveIntensity: 0.25, roughness: 0.4, metalness: 0.6, flatShading: true, side: THREE.DoubleSide, fog: false,
-    });
-    // A hexagonal funnel around the light
-    const shutterFrame = new THREE.Mesh(new THREE.CylinderGeometry(142, 104, 130, 6, 1, true), this.shutterMat);
-    shutterFrame.rotation.x = Math.PI / 2;
-    shutterFrame.position.set(0, 0, 215);
-    this.apertureGroup.add(shutterFrame);
-
-    const lensCore = new THREE.Mesh(new THREE.CircleGeometry(104, 6), this.lensMat);
-    lensCore.position.set(0, 0, 156);
-    this.apertureGroup.add(lensCore);
+    // White-hot in the middle, dark at the edge
+    this.uLens = uniform(new THREE.Color());
+    this.uRim = uniform(new THREE.Color());
+    const r = uv().sub(0.5).length().mul(2);
+    const lensMat = new THREE.MeshBasicNodeMaterial({ fog: false });
+    lensMat.colorNode = mix(mix(this.uLens, this.uRim, smoothstep(0.25, 0.72, r)), vec3(0.01, 0.006, 0.006), smoothstep(0.66, 1.0, r));
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(112, 40), lensMat);
+    lens.position.set(0, 0, 156);
+    this.apertureGroup.add(lens);
+    // A black funnel around it, so that the light shows only from in front
+    const funnel = new THREE.Mesh(
+      new THREE.CylinderGeometry(136, 113, 120, 24, 1, true),
+      new THREE.MeshStandardMaterial({ color: 0x07080c, roughness: 0.55, metalness: 0.5, side: THREE.DoubleSide, fog: false })
+    );
+    funnel.rotation.x = Math.PI / 2;
+    funnel.position.set(0, 0, 212);
+    this.apertureGroup.add(funnel);
 
     // The glare swells as the gaze swings towards the player, seen from however far
     this.glare = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -187,6 +187,11 @@ export class Watcher {
     this.scene.add(this.sunTarget);
     this.sunDirLight.target = this.sunTarget;
     this.scene.add(this.sunDirLight);
+    // One shadow map for the light and for the burning ground
+    const sunShade = shadow(this.sunDirLight);
+    // Hidden from enumeration: three walks these properties for its cache key and would go round in circles
+    Object.defineProperty(this.sunDirLight.shadow, 'shadowNode', { value: sunShade, enumerable: false });
+    this.world.terrainMat?.userData.setBurn(sunShade.r);
 
     this.focusLight = new THREE.SpotLight(
       0xffe0a3,
@@ -476,8 +481,8 @@ export class Watcher {
     this.focusLight.color.setHex(look.light);
     this.focusLight.intensity = look.intensity + (this.state === 'TURNING' ? pulse * 2500 : 0);
     this.coreMat.emissive.setHex(look.ember);
-    this.shutterMat.emissive.setHex(look.beam);
-    this.lensMat.color.setHex(look.lens).multiplyScalar(1.6);
+    this.uLens.value.setHex(look.lens).multiplyScalar(1.6);
+    this.uRim.value.setHex(look.beam).multiplyScalar(0.9);
 
     const alarm = Math.max(look.alarm, this.isExposed ? this.exposure * 0.4 : 0);
     this.alarm += (alarm - this.alarm) * Math.min(1, dt * (alarm > this.alarm ? 4 : 0.8));

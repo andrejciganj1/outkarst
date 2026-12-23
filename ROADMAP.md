@@ -11,6 +11,8 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 1. **Regions have their own shapes: done** on branch `world-15km` (shelves, canyons, spires, arches, dunes, crater), each with a landmark. The old recipe of stacked slabs is gone.
 2. **15 km world: in progress** on the same branch, see `docs/WORLD-15KM.md`. All terrain is built; still open are the last pits, a playtest from start to Sanctum, and the review.
 
+3. **Mana needs a playtest.** The last run to the Sanctum was measured with a full stamina bar, so it is harder with fewer than 12 mana. Not measured yet: how much. On foot (before 2 mana) about 4% of the reachable ground in the shelves has no way out; holding `B` is the exit.
+
 ### Climbing and pits
 
 - Rule: climbing always gets the player out; hooks only make it faster or open shortcuts. Climbing is in (`src/climbing.js`).

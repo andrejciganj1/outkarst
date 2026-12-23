@@ -1,9 +1,10 @@
 import * as THREE from 'three/webgpu';
 import {
-  attribute, cameraProjectionMatrix, clamp, cross, dot, float, max, normalize, normalView, positionViewDirection, pow, smoothstep, uniform, varying, vec4,
+  attribute, cameraProjectionMatrix, clamp, cross, dot, float, max, normalize, normalView, positionViewDirection, pow, smoothstep, uniform, uv, varying, vec4,
 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { rockAlong, rockBetween } from './collision.js';
+import { Crown } from './crown.js';
 import { createGlowTexture } from './glow.js';
 import { addHaze } from './haze.js';
 import { findTopSurfaceY } from './volumetricWorld.js';
@@ -16,6 +17,16 @@ const FIRE_DURATION = 0.30;
 const COOLDOWN_DURATION = 1.85;
 const BLAST_HIT_RADIUS = 2.4;
 const BEAM_SEGMENT_HIT_RADIUS = 1.15;
+
+// The eye on top is a small Arbiter: a black core with one opening, and the same crown (in the Arbiter's metres)
+const EYE_SCALE = 1 / 62;
+const EYE_LIVE_RANGE = 1500; // Beyond this it holds still
+const EYE_IDLE = new THREE.Color(0xff9a45);
+const EYE_ANGRY = new THREE.Color(0xff2414);
+const EYE_OFF = new THREE.Color(0x0c2630);
+const _z = new THREE.Vector3(0, 0, 1);
+const _look = new THREE.Vector3();
+const _gaze = new THREE.Quaternion();
 
 // Laser towers from the start to the Sanctum. Ids are stored in saves.
 const TOWER_LAYOUT = [
@@ -128,24 +139,24 @@ export class LaserTowerManager {
 
   _buildTowers() {
     const towerMat = addHaze(new THREE.MeshStandardNodeMaterial({
-      color: 0x22252e,
-      roughness: 0.72,
-      metalness: 0.35,
+      color: 0x1d1f29,
+      roughness: 0.5,
+      metalness: 0.2,
       flatShading: true,
       shadowSide: THREE.DoubleSide,
     }));
 
     const rampMat = addHaze(new THREE.MeshStandardNodeMaterial({
-      color: 0x3b404d,
-      roughness: 0.85,
+      color: 0x343743, // The way up is a little lighter than the rest
+      roughness: 0.75,
       metalness: 0.2,
       flatShading: true,
       shadowSide: THREE.DoubleSide,
     }));
 
     const platformMat = addHaze(new THREE.MeshStandardNodeMaterial({
-      color: 0x2d323e,
-      roughness: 0.78,
+      color: 0x272a35,
+      roughness: 0.6,
       metalness: 0.25,
       flatShading: true,
     }));
@@ -170,15 +181,7 @@ export class LaserTowerManager {
     const rampGeo = new THREE.BoxGeometry(rampLen + 0.6, 1.1, rampWidth + 0.6);
     const topBridgeGeo = new THREE.BoxGeometry(rampWidth + 2.0, 1.4, rampWidth + 2.0);
     const entryRampGeo = new THREE.BoxGeometry(entryLen, 2.0, rampWidth + 0.8);
-    const entryMarkerGeo = new THREE.OctahedronGeometry(0.9, 0);
-    const entryMarkerMat = new THREE.MeshBasicMaterial({ color: 0x8ee4ff });
-    const coreGeo = new THREE.OctahedronGeometry(2.3, 0);
-    const antennaGeo = new THREE.CylinderGeometry(0.25, 0.7, 14, 6);
-    const spireMat = addHaze(new THREE.MeshStandardNodeMaterial({
-      color: 0x1b1e28,
-      roughness: 0.6,
-      metalness: 0.5,
-    }));
+    const eye = this._eyeParts();
     const impactGeo = new THREE.SphereGeometry(1.15, 10, 10);
     const beaconGlow = createGlowTexture();
 
@@ -238,6 +241,7 @@ export class LaserTowerManager {
       entryRamp.rotation.z = entrySlope;
       group.add(entryRamp);
     }
+    const decor = this._decor(towerMat, { height, coreHalf, R, rampWidth, rampRise, rampRun, rampSlopeAngle, sides });
     const solids = [towerMat, rampMat, platformMat].map((material) => {
       const parts = solidParts.children.filter((mesh) => mesh.material === material);
       return { material, geometry: mergeGeometries(parts.map((mesh) => { mesh.updateMatrix(); return mesh.geometry.clone().applyMatrix4(mesh.matrix); })) };
@@ -257,31 +261,36 @@ export class LaserTowerManager {
         return mesh;
       });
 
-      const entryMarker = new THREE.Mesh(entryMarkerGeo, entryMarkerMat);
-      entryMarker.position.set(-R - 3.5, 1.8, R + rampWidth * 0.5 + 0.5);
-      group.add(entryMarker);
+      const seamLight = new THREE.Color(); // Goes out when the tower is disabled
+      for (const { geometry, material, shadow } of decor) {
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.castShadow = mesh.receiveShadow = shadow;
+        mesh.userData.light = seamLight;
+        mesh.matrixAutoUpdate = false;
+        group.add(mesh);
+      }
 
-      // 4. Laser Emitter Core / Disable Console
-      const coreMat = new THREE.MeshStandardMaterial({
-        color: 0xff2a3c,
-        emissive: 0xff1e2d,
-        emissiveIntensity: 2.2,
-        roughness: 0.2,
-        flatShading: true,
-      });
-      const coreMesh = new THREE.Mesh(coreGeo, coreMat);
-      coreMesh.position.y = height + 4.2;
-      group.add(coreMesh);
+      // 4. The eye: laser emitter and what the player disables
+      const eyeGroup = new THREE.Group();
+      eyeGroup.position.y = height + 4.2;
+      eyeGroup.scale.setScalar(EYE_SCALE);
+      eyeGroup.add(new THREE.Mesh(eye.coreGeo, towerMat));
+      const crown = new Crown(eyeGroup, true);
+      crown.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1200);
+      crown.mesh.frustumCulled = true;
+      const aperture = new THREE.Group();
+      const lens = new THREE.Mesh(eye.lensGeo, eye.lensMat);
+      lens.position.z = 156;
+      lens.userData.light = new THREE.Color();
+      aperture.add(lens, new THREE.Mesh(eye.funnelGeo, eye.funnelMat));
+      eyeGroup.add(aperture);
+      group.add(eyeGroup);
 
-      const antenna = new THREE.Mesh(antennaGeo, spireMat);
-      antenna.position.y = height + 10;
-      group.add(antenna);
-
-      // A slow warning light that shows for kilometres: something of known size, by which to judge the distance
+      // Its glow, a slow warning light that shows for kilometres: something of known size, by which to judge the distance
       const beacon = new THREE.Sprite(new THREE.SpriteMaterial({
         map: beaconGlow, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
       }));
-      beacon.position.set(cfg.x, baseY + height + 17.5, cfg.z);
+      beacon.position.set(cfg.x, baseY + height + 4.2, cfg.z);
       this.scene.add(beacon);
 
       // 5. Thin High-Energy Laser Beam Mesh
@@ -321,8 +330,14 @@ export class LaserTowerManager {
         beamEnd,
         platformY: baseY + height + 0.9,
         group,
-        coreMesh,
-        coreMat,
+        crown,
+        aperture,
+        lens,
+        seamLight,
+        gaze: new THREE.Quaternion(),
+        alarm: 0,
+        clench: 0,
+        eyeSet: false,
         beacon,
         beamMesh,
         beam,
@@ -338,6 +353,102 @@ export class LaserTowerManager {
         hitThisShot: false,
       });
     }
+  }
+
+  _eyeParts() {
+    const light = uniform(new THREE.Color()).onObjectUpdate(({ object }) => object.userData.light);
+    const r = uv().sub(0.5).length().mul(2);
+    const lensMat = new THREE.MeshBasicNodeMaterial({ fog: false });
+    lensMat.colorNode = light.mul(smoothstep(1, 0.55, r)).add(light.mul(smoothstep(0.5, 0.1, r)).mul(1.5));
+    const funnelGeo = new THREE.CylinderGeometry(136, 113, 120, 16, 1, true);
+    funnelGeo.rotateX(Math.PI / 2);
+    funnelGeo.translate(0, 0, 212);
+    return {
+      coreGeo: new THREE.OctahedronGeometry(150, 0),
+      lensGeo: new THREE.CircleGeometry(112, 24),
+      lensMat,
+      funnelGeo,
+      funnelMat: addHaze(new THREE.MeshStandardNodeMaterial({ color: 0x07080c, roughness: 0.55, metalness: 0.5, side: THREE.DoubleSide })),
+    };
+  }
+
+  // Horns, thorns and glowing seams. Not solid: all of it is out of the player's way
+  _decor(material, { height, coreHalf, R, rampWidth, rampRise, rampRun, rampSlopeAngle, sides }) {
+    const spikes = [], seams = [];
+    const up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
+    const spike = (x, y, z, dx, dy, dz, length, width) => {
+      const geometry = new THREE.ConeGeometry(width, length, 4);
+      geometry.translate(0, length / 2, 0);
+      q.setFromUnitVectors(up, dir.set(dx, dy, dz).normalize());
+      spikes.push(geometry.applyMatrix4(m.compose(new THREE.Vector3(x, y, z), q, one)));
+    };
+    // Around the deck, except on the corner where the ramp arrives
+    const h = coreHalf - 0.5;
+    for (const [x, z] of [[h, h], [h, -h], [-h, -h]]) {
+      spike(x, height - 1, z, x * 0.05, 1, z * 0.05, 17, 1.1);
+      spike(x, height - 1, z, x * 0.13, 1, z * 0.05, 9, 0.8);
+      spike(x, height - 1, z, x * 0.05, 1, z * 0.13, 7, 0.8);
+    }
+    // Out of the outer corners of the ramp
+    const edge = R + rampWidth * 0.5;
+    sides.forEach(({ landX, landZ }, s) => {
+      const sx = Math.sign(landX), sz = Math.sign(landZ), y = (s + 1) * rampRise - 1;
+      spike(sx * edge, y, sz * edge, sx, 0.55, sz, 9, 0.85);
+      spike(sx * edge, y - 0.4, sz * (edge - 1.6), sx, 0.15, sz * 0.4, 6, 0.6);
+      spike(sx * (edge - 1.6), y - 0.4, sz * edge, sx * 0.4, 0.15, sz, 6, 0.6);
+    });
+    // Light through a crack along the outside of each flight, which also shows the way up
+    sides.forEach(({ x, z, rotY }, s) => {
+      const geometry = new THREE.BoxGeometry(Math.hypot(rampRun, rampRise) - 3, 0.14, 0.1);
+      geometry.rotateZ(rampSlopeAngle);
+      geometry.translate(0, s * rampRise + rampRise / 2 - 0.5, rampWidth / 2 + 0.3);
+      seams.push(geometry.applyMatrix4(m.makeRotationY(rotY).setPosition(x, 0, z)));
+    });
+    // Broken slits in the walls
+    for (let side = 0; side < 4; side++) {
+      for (const [x, y, length] of [[-3.1, 4, 9], [-2.7, 14.5, 7], [2.2, 8.5, 6], [2.6, 17, 8]]) {
+        const geometry = new THREE.BoxGeometry(0.16, length, 0.1);
+        geometry.rotateZ(x * 0.012);
+        geometry.translate(x, y, coreHalf);
+        seams.push(geometry.applyMatrix4(m.makeRotationY((side * Math.PI) / 2)));
+      }
+    }
+    const seamMat = new THREE.MeshBasicNodeMaterial();
+    seamMat.colorNode = uniform(new THREE.Color()).onObjectUpdate(({ object }) => object.userData.light);
+    addHaze(seamMat);
+    return [
+      { geometry: mergeGeometries(spikes), material, shadow: true },
+      { geometry: mergeGeometries(seams), material: seamMat, shadow: false },
+    ];
+  }
+
+  // Turns the eye: idle it sweeps the land, it stares at whoever it aims at, and hangs down once disabled
+  _updateEye(t, i, dt, elapsed, player, horizDist, onTower) {
+    if (horizDist > EYE_LIVE_RANGE && t.eyeSet) return;
+    const aiming = t.state === 'CHARGING' || t.state === 'LOCKED_AIM' || t.state === 'FIRING';
+    if (t.disabled) _look.set(0.25, -1, 0.1);
+    else if (aiming) _look.copy(t.aimPoint).sub(t.emitterPos);
+    else if (onTower) {
+      // Over the head of someone on the deck: its spikes would be in their face
+      _look.copy(player.position).sub(t.emitterPos).setY(0);
+      _look.y = _look.length() * 6 + 3;
+    } else {
+      const a = Math.sin(elapsed * 0.17 + i * 2.1) * 2.4 + i;
+      _look.set(Math.sin(a), -0.22, Math.cos(a));
+    }
+    _gaze.setFromUnitVectors(_z, _look.normalize());
+    const k = t.eyeSet ? 1 - Math.exp(-dt * (aiming ? 9 : 1.6)) : 1;
+    t.gaze.slerp(_gaze, k);
+    const alarm = !aiming ? 0 : t.state === 'FIRING' ? 1 : Math.min(1, t.timer / TOTAL_CHARGE_TIME);
+    t.alarm += (alarm - t.alarm) * (t.eyeSet ? 1 - Math.exp(-dt * 10) : 1);
+    t.clench += ((onTower && !t.disabled ? 1 : 0) - t.clench) * (1 - Math.exp(-dt * 3)); // Spikes drawn in, out of the way
+    t.aperture.quaternion.copy(t.gaze);
+    const { light } = t.lens.userData;
+    if (t.disabled) light.copy(EYE_OFF);
+    else light.lerpColors(EYE_IDLE, EYE_ANGRY, Math.min(1, t.alarm * 1.5)).multiplyScalar(1.1 + 1.6 * t.alarm);
+    t.seamLight.setHex(t.disabled ? 0x07090c : 0xb8401a);
+    t.crown.update(dt, elapsed + i * 7, t.gaze, t.disabled ? 0 : Math.max(t.alarm, t.clench), t.disabled ? EYE_OFF : light);
+    t.eyeSet = true;
   }
 
   /**
@@ -387,9 +498,6 @@ export class LaserTowerManager {
     t.timer = 0;
     t.beamMesh.visible = false;
     t.impactMesh.visible = false;
-    t.coreMat.color.setHex(0x6ad8ff);
-    t.coreMat.emissive.setHex(0x1f88b8);
-    t.coreMat.emissiveIntensity = 0.85;
     if (callbacks?.onTowerDisabled) callbacks.onTowerDisabled(t);
     return true;
   }
@@ -407,15 +515,7 @@ export class LaserTowerManager {
       t.timer = 0;
       t.beamMesh.visible = false;
       t.impactMesh.visible = false;
-      if (t.disabled) {
-        t.coreMat.color.setHex(0x6ad8ff);
-        t.coreMat.emissive.setHex(0x1f88b8);
-        t.coreMat.emissiveIntensity = 0.85;
-      } else {
-        t.coreMat.color.setHex(0xff2a3c);
-        t.coreMat.emissive.setHex(0xff1e2d);
-        t.coreMat.emissiveIntensity = 2.2;
-      }
+      t.eyeSet = false; // Take the new pose at once
     }
   }
 
@@ -433,11 +533,15 @@ export class LaserTowerManager {
       const t = this.towers[i];
       const horizDist = Math.hypot(player.position.x - t.x, player.position.z - t.z);
 
-      // Never smaller than about two pixels, but dimmer with distance
+      // The glow sits in the opening, so it is brightest when the eye looks this way. Never smaller than about two
+      // pixels, but dimmer with distance.
       const blink = Math.max(0, Math.sin(elapsed * 1.5 + i * 2.4)) ** 6;
-      t.beacon.scale.setScalar(Math.max(5, horizDist * 0.0075));
-      t.beacon.material.color.setHex(t.disabled ? 0x3aa6cc : 0xff3528);
-      t.beacon.material.opacity = (t.disabled ? 0.35 : 0.12 + 0.88 * blink) * Math.exp(-horizDist / 9000);
+      _look.set(0, 0, 1).applyQuaternion(t.gaze);
+      t.beacon.position.copy(t.emitterPos).addScaledVector(_look, 3.6);
+      const seen = Math.max(0, _look.dot(this._tmpDir.copy(playerVis).sub(t.emitterPos).normalize())) ** 3;
+      t.beacon.scale.setScalar(Math.max(4 + 5 * t.alarm, horizDist * 0.0075));
+      t.beacon.material.color.setHex(t.disabled ? 0x3aa6cc : t.alarm > 0.3 ? 0xff3018 : 0xff6a30);
+      t.beacon.material.opacity = (t.disabled ? 0.12 : Math.min(1, 0.1 + 0.6 * blink + 0.7 * seen)) * Math.exp(-horizDist / 9000);
 
       // Distance-cull far towers (> 3.5 km) for 60fps performance
       const visible = horizDist < 3600;
@@ -448,17 +552,15 @@ export class LaserTowerManager {
         continue;
       }
 
-      // Spin core crystal
-      t.coreMesh.rotation.y = elapsed * (t.disabled ? 0.4 : 1.8);
+      // Tower cannot shoot straight down onto its own top platform or exterior climb ramp!
+      const onTowerRamp = horizDist < 16 && player.position.y > t.y + 3;
+      this._updateEye(t, i, dt, elapsed, player, horizDist, onTowerRamp);
       if (t.disabled) continue;
 
       // Check if player climbed onto the top deck right next to the disable console!
       if (horizDist < 9.5 && player.position.y >= t.platformY - 2.5) {
         this.nearbyDisableTower = t;
       }
-
-      // Tower cannot shoot straight down onto its own top platform or exterior climb ramp!
-      const onTowerRamp = horizDist < 16 && player.position.y > t.y + 3;
 
       if (t.state === 'IDLE') {
         t.beamMesh.visible = false;

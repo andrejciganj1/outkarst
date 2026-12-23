@@ -27,7 +27,14 @@
       </div>
 
       <div id="crosshair"></div>
-      <div id="interact-prompt" class="hidden">PRESS <strong>G</strong> OR <strong>CLICK</strong> TO DISABLE LASER TOWER</div>
+      <div id="mana-pointer" class="hidden">
+        <svg viewBox="0 0 24 24" width="24" height="24" aria-hidden="true">
+          <circle cx="12" cy="12" r="4" fill="currentColor" />
+          <path id="mana-arrow" d="M 18 7.5 L 23 12 L 18 16.5" fill="none" stroke="currentColor" stroke-width="1.8" />
+        </svg>
+        <span id="mana-distance"></span>
+      </div>
+      <div id="interact-prompt" class="hidden">PRESS <strong>E</strong> OR <strong>CLICK</strong> TO DISABLE LASER TOWER</div>
       <div id="boost-badge" class="hidden">SPEED SURGE</div>
 
       <!-- Tactical Shadow Minimap -->
@@ -52,11 +59,12 @@
 
         <!-- Stamina bar -->
         <div id="stamina-track">
+          <div id="stamina-max"></div>
           <div id="stamina-fill"></div>
         </div>
 
         <!-- Crouch / stance indicator -->
-        <div id="stance-hint">WASD Move · Hold W at Wall: Climb · LMB Grapple · Space Jump · Q/E Lean · L Flashlight · M Map · K Save</div>
+        <div id="stance-hint">WASD Move · Hold W at Wall: Climb · LMB Grapple · Space Jump · L Flashlight · M Map · Q Save</div>
       </div>
     </div>
 
@@ -84,17 +92,17 @@
         </p>
         <p class="goal-line">Reach the <span>Sanctum</span> beneath the Arbiter.</p>
         <div class="controls-grid">
-          <div><kbd>LMB</kbd> Grapple Hook (60m, not in red rock or sand)</div>
-          <div><kbd>W A S D</kbd> Move · Hold <kbd>W</kbd> at a wall: Climb</div>
-          <div><kbd>Q</kbd> / <kbd>E</kbd> Lean / Peek</div>
+          <div><kbd>LMB</kbd> Grapple Hook (5 mana; not in red rock or sand)</div>
+          <div><kbd>W A S D</kbd> Move · Hold <kbd>W</kbd> at a wall: Climb (2 mana)</div>
+          <div><kbd>E</kbd> Disable tower · <kbd>B</kbd> Go back if stuck</div>
           <div><kbd>L</kbd> / <kbd>RMB</kbd> Flashlight</div>
           <div><kbd>SHIFT</kbd> Sprint · <kbd>C</kbd> Crouch</div>
-          <div><kbd>SPACE</kbd> Jump / Vault · <kbd>F</kbd> Fullscreen</div>
+          <div><kbd>SPACE</kbd> Jump / Vault</div>
         </div>
         <div class="btn-row">
           <button id="btn-continue-title" class="primary-btn hidden">CONTINUE</button>
           <button id="btn-start" class="primary-btn">ENTER OUTKARST</button>
-          <button id="btn-fullscreen-title" class="secondary-btn">FULLSCREEN (F)</button>
+          <button id="btn-fullscreen-title" class="secondary-btn">FULLSCREEN</button>
         </div>
       </div>
     </div>
@@ -106,11 +114,11 @@
         <p class="subtitle">The Arbiter sweeps in silence.</p>
         <div class="btn-row">
           <button id="btn-resume" class="primary-btn">RESUME</button>
-          <button id="btn-save-pause" class="secondary-btn">SAVE (K)</button>
+          <button id="btn-save-pause" class="secondary-btn">SAVE (Q)</button>
           <button id="btn-load-pause" class="secondary-btn hidden">LOAD SAVE</button>
         </div>
         <div class="btn-row">
-          <button id="btn-fullscreen-pause" class="secondary-btn">FULLSCREEN (F)</button>
+          <button id="btn-fullscreen-pause" class="secondary-btn">FULLSCREEN</button>
           <button id="btn-restart-pause" class="secondary-btn">RESTART</button>
         </div>
       </div>

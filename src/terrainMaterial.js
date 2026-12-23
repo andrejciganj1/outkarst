@@ -1,7 +1,8 @@
 import * as THREE from 'three/webgpu';
 import { burnAt, burnColor } from './burn.js';
 import { addHaze } from './haze.js';
-import { attribute, cameraPosition, cameraViewMatrix, clamp, float, positionLocal, positionWorld, select, uniform, vec3, vec4, vertexColor, wgslFn } from 'three/tsl';
+import { SANCTUM_X, SANCTUM_Z } from './terrainMath.js';
+import { attribute, cameraPosition, cameraViewMatrix, clamp, float, output, positionLocal, positionWorld, select, uniform, vec3, vec4, vertexColor, wgslFn } from 'three/tsl';
 
 // Value noise with its analytic gradient: xyz = gradient, w = value in -1..1
 const noiseGrad = wgslFn(/* wgsl */ `
@@ -118,6 +119,8 @@ const shadingNormal = wgslFn(/* wgsl */ `
 const CAVE_GLOW = vec3(0.0052, 0.0064, 0.0098);
 const CAVE_GLOW_DIR = vec3(0.48, -0.60, -0.64);
 
+const ARBITER_EYE = vec3(SANCTUM_X, 1920, SANCTUM_Z);
+
 // The vertex 'color' attribute holds a packed colour in x (negative for sand) and the smooth normal in yzw (see emitQuad in gpuTerrain.js).
 // All close-up detail is generated per pixel here.
 export function createTerrainMaterial() {
@@ -137,10 +140,17 @@ export function createTerrainMaterial() {
 
   const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0.05, flatShading: true, side: THREE.FrontSide });
   mat.positionNode = covered.select(vec3(0, -1e5, 0), positionLocal);
-  const burn = burnAt(positionWorld); // Where the Arbiter looks, or just looked
-  mat.colorNode = unpackColor(data.x).mul(float(1).add(detail.w)).mul(float(1).sub(burn.char.mul(0.72)));
+  mat.colorNode = unpackColor(data.x).mul(float(1).add(detail.w));
   mat.roughnessNode = clamp(float(0.9).sub(detail.w.mul(0.25)), 0.74, 0.98);
-  mat.emissiveNode = CAVE_GLOW.mul(normal.dot(CAVE_GLOW_DIR).mul(0.5).add(0.6)).mul(float(1).add(detail.w)).add(burnColor(burn.glow));
+  mat.emissiveNode = CAVE_GLOW.mul(normal.dot(CAVE_GLOW_DIR).mul(0.5).add(0.6)).mul(float(1).add(detail.w));
   mat.normalNode = cameraViewMatrix.mul(vec4(normal, 0)).xyz;
+  // The ground burns where the Arbiter looks, or just looked. Added after the lighting, since it needs the shadow map:
+  // what the Arbiter cannot see does not burn. shade: the shadow of its light, 0..1 (set by the Watcher)
+  mat.userData.setBurn = (shade) => {
+    const burn = burnAt(positionWorld);
+    const seen = normal.dot(ARBITER_EYE.sub(positionWorld).normalize()).smoothstep(0.02, 0.25).mul(shade).toVar('burnSeen');
+    addHaze(mat, output.rgb.mul(float(1).sub(burn.char.mul(seen).mul(0.72))).add(burnColor(burn.glow.mul(seen))));
+    mat.needsUpdate = true;
+  };
   return addHaze(mat);
 }

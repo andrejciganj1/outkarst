@@ -16,7 +16,8 @@ Traverse stepped shelves, deep canyons, rock spires, giant arches and dunes bene
 - **WebGPU 5-Ring GPU-Resident Clipmap**: Runs WGSL compute passes (2D column prepass, 3D SDF, thin-sheet pruner, parallel bedrock grounding, and Naive Surface Nets) directly into `StorageBufferAttribute` + `drawIndirect` (zero CPU readback), rendering real 3D volumetric terrain out to **~17.8 km diameter** (`5m / 10m / 25m / 60m / 140m` nested rings) with TSL procedural rock micro-detail and a seamless 15 km continental horizon mesh. Requires a WebGPU-capable browser (Chrome, Edge, or Safari 18+).
 - **The Arbiter**: A black astral prism 1.92 km up, in a crown of spikes that lean where it looks. Its beam burns the ground. Its peripheral awareness detects you in the open and continuously turns its searchlight beam toward you.
 - **36 Climbable Laser Sentinel Towers**: 1 km engagement range with telegraphed predictive/spread laser fire. Climb each tower's 4-sided exterior spiral ramp and disable its core.
-- **Exploration Tools & Pickups**: 60m Grappling Hook with vault boost (red canyon rock and sand are too soft for it), Speed Surge buffs (more than 7.6 km from the Arbiter), fluorescent green subterranean crystals, flashlight, `Q`/`E` lean-peek, circular shadow minimap, and local Save/Load.
+- **Mana**: You start with a short stamina bar. Three mana are hidden in each of the six kinds of terrain; twelve give you a full bar. Two unlock climbing and five the grappling hook; until then, hold `B` to go back to your last mana if you are stuck. A pointer shows the nearest one.
+- **Exploration Tools & Pickups**: 60m Grappling Hook with vault boost (red canyon rock and sand are too soft for it), Speed Surge buffs (more than 7.6 km from the Arbiter), fluorescent green subterranean crystals, flashlight, circular shadow minimap, and local Save/Load.
 - **Procedural Web Audio**: Synthesized ambient dread drone, wind, heartbeat, Arbiter alert horn, laser charge/discharge, and footsteps — zero external audio assets.
 
 ## Controls
@@ -29,12 +30,11 @@ Traverse stepped shelves, deep canyons, rock spires, giant arches and dunes bene
 | `Shift` | Sprint |
 | `C` / `Ctrl` | Crouch |
 | `Space` | Jump |
-| `Q` / `E` | Lean / Peek left & right |
 | `L` / Right-Click | Toggle Flashlight |
-| `G` / Left-Click | Disable Laser Tower (at top platform) |
+| `E` / Left-Click | Disable Laser Tower (at top platform) |
 | `M` | Toggle Shadow Minimap |
-| `K` | Quick Save (`localStorage`) |
-| `F` | Toggle Fullscreen |
+| `Q` | Quick Save (`localStorage`) |
+| `B` (hold) | Go back to your last mana, until the hook is unlocked |
 | `P` | Save Debug Screenshot with coordinates |
 | `Esc` | Pause |
 

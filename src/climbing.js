@@ -125,7 +125,7 @@ export class Climber {
 
   tryGrab(rock) {
     const p = this.player;
-    if (this.cooldown > 0 || p.isGrappling || p.isCrouching || p.staminaExhausted || p.stamina < 0.12) return false;
+    if (this.cooldown > 0 || p.isGrappling || p.isCrouching || p.staminaExhausted || p.stamina < 0.12 * p.maxStamina) return false;
     this._dir.set(-Math.sin(p.yaw), 0, -Math.cos(p.yaw));
     // Chest first, then head: rock at head height alone also stops the player, and would push them off a ledge
     let n = null;
@@ -139,6 +139,10 @@ export class Climber {
       break;
     }
     if (!n) return false;
+    if (!p.canClimb) {
+      p.wallRefused = true;
+      return false;
+    }
     this.normal.copy(n);
     this.active = true;
     this._spend(GRAB_COST * Math.min(1, climbCost(n.y)));
@@ -147,10 +151,11 @@ export class Climber {
     return true;
   }
 
+  // In shares of the player's bar, however long it is: the terrain counts on CLIMB_RANGE, a shorter climb is a trap
   _spend(amount) {
     const p = this.player;
     if (p.speedBoostTimer > 0) return;
-    p.stamina = Math.max(0, p.stamina - amount);
+    p.stamina = Math.max(0, p.stamina - amount * p.maxStamina);
     if (p.stamina > 0) return;
     p.staminaExhausted = true;
     this.release();

@@ -128,9 +128,9 @@ export function buildVolumetricWorld(scene, renderer) {
   // 4. Fluorescent Green Subterranean Crystals (1 InstancedMesh = 255 shards!) + 3 Pooled Green PointLights
   const crystalLightAnchors = [];
   const greenCrystalMat = new THREE.MeshStandardMaterial({
-    color: 0x4dff88,
-    emissive: 0x1ee85c,
-    emissiveIntensity: 2.1,
+    color: 0x06180c, // Dark: its own light stands right next to it and would bleach it
+    emissive: 0x17b04c,
+    emissiveIntensity: 0.5,
     roughness: 0.18,
     flatShading: true,
   });
@@ -170,8 +170,8 @@ export function buildVolumetricWorld(scene, renderer) {
       floorY = findTopSurfaceY(cx, cz);
     }
     for (let k = 0; k < 3; k++) {
-      // ConeGeometry height=4.2 (half=2.1) -> center at floorY + 1.1 embeds base ~1.0m cleanly into rock!
-      _instDummy.position.set(cx + (k - 1) * 0.85, floorY + 1.1, cz + (k === 1 ? 0.45 : -0.25));
+      // ConeGeometry height=4.2 (half=2.1) -> center at floorY + 0.6 embeds base ~1.5m cleanly into rock!
+      _instDummy.position.set(cx + (k - 1) * 0.85, floorY + 0.6, cz + (k === 1 ? 0.45 : -0.25));
       _instDummy.rotation.set((k - 1) * 0.26, k * 1.1, (1 - k) * 0.22);
       _instDummy.scale.set(1, 1, 1);
       _instDummy.updateMatrix();
@@ -192,7 +192,6 @@ export function buildVolumetricWorld(scene, renderer) {
 
   // 5. Instanced Speed Surge Buffs (beyond the Arbiter's reach)
   const speedBuffs = [];
-  const mapFeatures = { buffs: [] };
 
   const speedBuffMat = new THREE.MeshStandardMaterial({
     color: 0xffe46b,
@@ -202,7 +201,7 @@ export function buildVolumetricWorld(scene, renderer) {
     flatShading: true,
   });
   const sharedBuffGeo = new THREE.OctahedronGeometry(1.6, 0);
-  const BUFF_COUNT = 36;
+  const BUFF_COUNT = 90;
   const buffInstMesh = new THREE.InstancedMesh(sharedBuffGeo, speedBuffMat, BUFF_COUNT);
   buffInstMesh.frustumCulled = false;
 
@@ -216,7 +215,6 @@ export function buildVolumetricWorld(scene, renderer) {
     _instDummy.updateMatrix();
     buffInstMesh.setMatrixAt(i, _instDummy.matrix);
     speedBuffs.push({ index: i, x: bx, baseY: by + 2.2, z: bz, cooldown: 0, hiddenOnGpu: false, phase: rng() * Math.PI * 2 });
-    mapFeatures.buffs.push({ x: bx, z: bz });
   }
   buffInstMesh.instanceMatrix.needsUpdate = true;
   scene.add(buffInstMesh);
@@ -277,10 +275,10 @@ export function buildVolumetricWorld(scene, renderer) {
   const _bestCrystalA = [null, null, null];
 
   return {
+    terrainMat,
     gpuTerrain,
     collision,
     speedBuffs,
-    mapFeatures,
     altar,
     sanctumLight,
     registerExtraSolids(meshes, x = 0, z = 0, radius = 65) {

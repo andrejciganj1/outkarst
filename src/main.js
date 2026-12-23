@@ -4,6 +4,7 @@ import { Watcher } from './watcher.js';
 import { Player } from './player.js';
 import { DreadAudio } from './audio.js';
 import { ShadowMinimap } from './minimap.js';
+import { ManaField, MANA_FOR_CLIMBING, MANA_FOR_FULL, MANA_FOR_HOOK, MANA_SITES, pointerPlace } from './mana.js';
 import { LaserTowerManager } from './towers.js';
 import { createSky } from './sky.js';
 import { ResolutionControl } from './quality.js';
@@ -56,6 +57,7 @@ let world = null;
 let watcher = null;
 let laserTowers = null;
 let player = null;
+let mana = null;
 let minimap = null;
 const audio = new DreadAudio();
 
@@ -79,6 +81,11 @@ const exposureBarFill = document.getElementById('exposure-bar-fill');
 const eyeOutline = document.getElementById('eye-outline');
 const eyePupil = document.getElementById('eye-pupil');
 const staminaFill = document.getElementById('stamina-fill');
+const stanceHint = document.getElementById('stance-hint');
+const staminaMax = document.getElementById('stamina-max');
+const manaPointer = document.getElementById('mana-pointer');
+const manaArrow = document.getElementById('mana-arrow');
+const manaDistance = document.getElementById('mana-distance');
 const vignette = document.getElementById('vignette');
 const beamFlash = document.getElementById('beam-flash');
 const caughtStats = document.getElementById('caught-stats');
@@ -105,6 +112,7 @@ const SAVE_KEY = 'outkarst_save_v5';
 // Optional debug spawn via URL params:
 //   ?x=120&z=3870&yaw=0&pitch=-8
 //   ?pos=x,y,z  (without y: placed on the surface)
+//   &mana=5 to start with some mana (climbing needs 2, the hook 5)
 //   &autostart=1 to skip the title screen immediately
 function parseDebugSpawnParams() {
   const qs = new URLSearchParams(window.location.search);
@@ -127,6 +135,7 @@ function parseDebugSpawnParams() {
   const yawDeg = parseFloat(qs.get('yaw'));
   const pitchDeg = parseFloat(qs.get('pitch'));
   const autostart = qs.get('autostart') === '1' || qs.get('autostart') === 'true';
+  const manaCount = parseInt(qs.get('mana'), 10) || 0;
   const showBox = qs.get('box') === '1' || qs.get('box') === 'true';
   return {
     x,
@@ -135,6 +144,7 @@ function parseDebugSpawnParams() {
     yaw: Number.isFinite(yawDeg) ? (yawDeg * Math.PI) / 180 : null,
     pitch: Number.isFinite(pitchDeg) ? (pitchDeg * Math.PI) / 180 : null,
     autostart,
+    manaCount,
     showBox,
   };
 }
@@ -143,6 +153,32 @@ const DEBUG_SPAWN = parseDebugSpawnParams();
 // Chrome rejects the request for about a second after Esc; clicking the canvas asks again (see mousedown)
 function lockPointer() {
   canvas.requestPointerLock?.()?.catch?.(() => {});
+}
+
+// Without climbing or the hook there are places nobody can walk out of, so until both are unlocked holding B leads back
+const RETURN_HOLD = 1.2;
+let returnHeld = 0;
+let returnKey = false;
+function updateReturn(dt) {
+  if (!returnKey || player.canHook) {
+    returnHeld = 0;
+    return;
+  }
+  returnHeld += dt;
+  if (returnHeld < RETURN_HOLD) return;
+  returnKey = false;
+  const site = mana.last;
+  if (site) player.loadSaveState({ ...player.getSaveState(), x: site.x, y: site.y + 1, z: site.z });
+  else player.reset();
+  lastAutoSavePos.copy(player.position);
+  showSaveToast(site ? 'BACK AT YOUR LAST MANA' : 'BACK AT THE START');
+}
+
+function updateControlsHint() {
+  stanceHint.textContent = [
+    'WASD Move', player.canClimb && 'Hold W at Wall: Climb', player.canHook && 'LMB Grapple', 'Space Jump',
+    'L Flashlight', 'M Map', 'Q Save', !player.canHook && 'Stuck? Hold B',
+  ].filter(Boolean).join(' · ');
 }
 
 function showSaveToast(message) {
@@ -205,6 +241,7 @@ function saveProgress(label = 'PROGRESS SAVED') {
     player: player.getSaveState(),
     watcher: watcher.getSaveState(),
     disabledTowers: laserTowers.getSaveState(),
+    mana: mana.getSaveState(),
   };
   try {
     localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
@@ -220,6 +257,7 @@ function loadProgressAndPlay() {
   const save = readSaveData();
   if (!save) return;
   audio.init();
+  mana.loadSaveState(save.mana);
   player.loadSaveState(save.player);
   watcher.loadSaveState(save.watcher);
   laserTowers.loadSaveState(save.disabledTowers || []);
@@ -244,6 +282,7 @@ function showOnlyOverlay(target) {
 function startOrResumeGame(isFreshReset = false) {
   audio.init();
   if (isFreshReset) {
+    mana.reset();
     player.reset();
     watcher.reset();
     laserTowers.reset();
@@ -291,7 +330,7 @@ const btnFullscreenPause = document.getElementById('btn-fullscreen-pause');
 
 function updateFullscreenButtons() {
   const isFs = !!document.fullscreenElement;
-  const label = isFs ? 'EXIT FULLSCREEN (F)' : 'FULLSCREEN (F)';
+  const label = isFs ? 'EXIT FULLSCREEN' : 'FULLSCREEN';
   if (btnFullscreenTitle) btnFullscreenTitle.textContent = label;
   if (btnFullscreenPause) btnFullscreenPause.textContent = label;
 }
@@ -383,6 +422,7 @@ window.addEventListener('mousedown', (e) => {
   if (e.button === 0) {
     if (!tryDisableTower()) {
       const hook = player.fireGrapple();
+      if (hook === 'locked') return showSaveToast(`THE HOOK NEEDS ${MANA_FOR_HOOK} MANA · YOU HAVE ${mana.count}`);
       if (hook) audio.playGrappleFire();
       if (hook && hook !== 'holds') audio.playHookSlip();
     }
@@ -449,18 +489,18 @@ function captureDebugScreenshot() {
   showSaveToast(`SCREENSHOT SAVED (X:${Math.round(px)} Y:${Math.round(py)} Z:${Math.round(pz)})`);
 }
 
-// Hotkeys: F (fullscreen), K (quick save), M (toggle minimap), G (disable tower), P (debug screenshot)
+// Hotkeys: Q (quick save), M (toggle minimap), E (disable tower), P (debug screenshot)
+window.addEventListener('keyup', (e) => { if (e.code === 'KeyB') returnKey = false; });
+window.addEventListener('blur', () => { returnKey = false; });
 window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyP' && !e.repeat && player) {
     captureDebugScreenshot();
   }
-  if (e.code === 'KeyG' && !e.repeat) {
+  if (e.code === 'KeyB' && !e.repeat && gameState === 'PLAYING') returnKey = true;
+  if (e.code === 'KeyE' && !e.repeat) {
     tryDisableTower();
   }
-  if (e.code === 'KeyF' && !e.repeat) {
-    toggleFullscreen();
-  }
-  if (e.code === 'KeyK' && !e.repeat && (gameState === 'PLAYING' || gameState === 'PAUSED')) {
+  if (e.code === 'KeyQ' && !e.repeat && (gameState === 'PLAYING' || gameState === 'PAUSED')) {
     saveProgress('PROGRESS SAVED');
   }
   if (e.code === 'KeyM' && !e.repeat && gameState === 'PLAYING') {
@@ -542,11 +582,28 @@ function updateHUD() {
 
   // Stamina bar & Grapple crosshair indicator
   staminaFill.style.width = `${Math.round(player.stamina * 100)}%`;
+  staminaMax.style.width = `${player.maxStamina * 100}%`;
   staminaFill.style.opacity = player.staminaExhausted ? '0.35' : '0.85';
   if (crosshairEl) {
     crosshairEl.classList.toggle('in-range', player.grappleInRange && !player.isGrappling);
     crosshairEl.classList.toggle('soft', player.grappleSoft);
     crosshairEl.classList.toggle('grappling', player.isGrappling);
+  }
+
+  if (stanceHint.dataset.mana !== String(mana.count)) {
+    stanceHint.dataset.mana = mana.count;
+    updateControlsHint();
+  }
+
+  const target = mana.nearest;
+  manaPointer.classList.toggle('hidden', !target);
+  if (target) {
+    camera.updateMatrixWorld();
+    const place = pointerPlace(target.group.position, camera);
+    manaPointer.style.transform = `translate(${(place.x * window.innerWidth).toFixed(1)}px, ${(place.y * window.innerHeight).toFixed(1)}px)`;
+    manaArrow.style.display = place.outside ? '' : 'none';
+    manaArrow.setAttribute('transform', `rotate(${((place.angle * 180) / Math.PI).toFixed(1)} 12 12)`);
+    manaDistance.textContent = formatDistance(target.group.position.distanceTo(player.position));
   }
 
   // Tower disable interaction prompt & Speed Surge countdown
@@ -613,6 +670,16 @@ function animate(frameTime = performance.now()) {
       onLaserChargeStart: () => audio.playLaserCharge(),
       onLaserFire: () => audio.playLaserFire(),
       onLaserHitPlayer: () => triggerCaught('STRUCK BY SENTINEL LASER'),
+    });
+
+    if (player.wallRefused) {
+      player.wallRefused = false;
+      if (saveToast.classList.contains('hidden')) showSaveToast(`CLIMBING NEEDS ${MANA_FOR_CLIMBING} MANA · YOU HAVE ${mana.count}`);
+    }
+    updateReturn(dt);
+    mana.update(dt, elapsed, (count) => {
+      audio.playMana();
+      showSaveToast(count === MANA_FOR_CLIMBING ? 'CLIMBING UNLOCKED · HOLD W AT A WALL' : count === MANA_FOR_HOOK ? 'GRAPPLING HOOK UNLOCKED · LEFT CLICK' : count < MANA_FOR_FULL ? `MANA ${count} / ${MANA_FOR_FULL} · STAMINA RAISED` : count === MANA_FOR_FULL ? 'FULL STAMINA' : 'STAMINA RESTORED');
     });
 
     // Check Speed Surge buff pickups (beyond the Arbiter's reach)
@@ -729,12 +796,17 @@ async function bootGame() {
   await nextFrame();
   laserTowers = new LaserTowerManager(scene, world);
   player = new Player(camera, world, scene, DEBUG_SPAWN);
+  mana = new ManaField(scene, player);
+  if (DEBUG_SPAWN?.manaCount > 0) {
+    mana.loadSaveState(MANA_SITES.slice(0, DEBUG_SPAWN.manaCount).map((site) => site.id));
+    player.stamina = player.maxStamina;
+  }
 
   setLoadingProgress(92, 'BAKING 15 KM SHADOW TOPOGRAPHY...');
   await nextFrame();
   minimap = new ShadowMinimap(
     document.getElementById('minimap-canvas'),
-    world.mapFeatures,
+    world.speedBuffs,
     laserTowers.towers
   );
 
@@ -781,7 +853,7 @@ async function bootGame() {
   if (DEBUG_HANDLE) {
     const { installDebugHandle } = await import('./debug.js');
     installDebugHandle({
-      world, watcher, laserTowers, player, minimap, renderer, scene, camera, perf,
+      world, watcher, laserTowers, player, mana, minimap, renderer, scene, camera, perf,
       get gameState() { return gameState; },
     });
   }

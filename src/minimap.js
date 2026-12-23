@@ -13,18 +13,19 @@ const BAKED_RES = 256;
  * - Renders a smooth player-centered view with the live sweeping Focus Beam & Sanctum compass.
  */
 export class ShadowMinimap {
-  constructor(canvas, mapFeatures, towers = []) {
+  constructor(canvas, speedBuffs, towers = []) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.size = canvas.width;
     this.viewRadius = 460; // meters visible from center to edge (920m diameter!)
     this.visible = true;
     this.towers = towers;
+    this.speedBuffs = speedBuffs;
 
     this.bakedCanvas = document.createElement('canvas');
     this.bakedCanvas.width = BAKED_RES;
     this.bakedCanvas.height = BAKED_RES;
-    this._bakeShadowTerrain(mapFeatures);
+    this._bakeShadowTerrain();
   }
 
   _worldToBakedX(wx) {
@@ -35,7 +36,7 @@ export class ShadowMinimap {
     return ((wz + MAP_WORLD_Z * 0.5) / MAP_WORLD_Z) * BAKED_RES;
   }
 
-  _bakeShadowTerrain(features) {
+  _bakeShadowTerrain() {
     const ctx = this.bakedCanvas.getContext('2d');
     const img = ctx.createImageData(BAKED_RES, BAKED_RES);
     const data = img.data;
@@ -131,19 +132,6 @@ export class ShadowMinimap {
     }
     ctx.putImageData(img, 0, 0);
 
-    // 2. Speed Surge buff markers (luminous gold dots beyond the Arbiter's reach)
-    if (features.buffs) {
-      ctx.fillStyle = '#ffe066';
-      for (let i = 0; i < features.buffs.length; i++) {
-        const bf = features.buffs[i];
-        const bx = this._worldToBakedX(bf.x);
-        const by = this._worldToBakedY(bf.z);
-        ctx.beginPath();
-        ctx.arc(bx, by, 1.5, 0, Math.PI * 2);
-        ctx.fill();
-      }
-    }
-
     // 3. Northern Sanctum / Arbiter marker
     const sancX = this._worldToBakedX(SANCTUM_POS.x);
     const sancY = this._worldToBakedY(SANCTUM_POS.z);
@@ -226,6 +214,17 @@ export class ShadowMinimap {
     ctx.beginPath();
     ctx.arc(fx, fy, spotR, 0, Math.PI * 2);
     ctx.fill();
+
+    // Speed Surges: small dots, only while they can be picked up
+    ctx.fillStyle = '#ffe066';
+    for (const b of this.speedBuffs) {
+      const bx = half + (b.x - player.position.x) * scale;
+      const by = half + (b.z - player.position.z) * scale;
+      if (b.cooldown > 0 || bx < -5 || bx > s + 5 || by < -5 || by > s + 5) continue;
+      ctx.beginPath();
+      ctx.arc(bx, by, 2.4, 0, Math.PI * 2);
+      ctx.fill();
+    }
 
     // Draw nearby Laser Sentinel Towers on minimap (red = active, cyan = disabled)
     for (let i = 0; i < this.towers.length; i++) {

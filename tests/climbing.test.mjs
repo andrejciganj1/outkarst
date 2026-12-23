@@ -10,13 +10,15 @@ const { Player } = await import('../src/player.js');
 const { climbCost } = await import('../src/climbing.js');
 
 // The real player on real terrain, holding forward (degrees of yaw) until they stand on a ledge or let go
-function climb(x, y, z, yaw, { staminaAtGrab = null, seconds = 20, onWall = null, onFrame = null } = {}) {
+function climb(x, y, z, yaw, { staminaAtGrab = null, maxStamina = 1, locked = false, seconds = 20, onWall = null, onFrame = null } = {}) {
   const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
   const rock = buildCollisionChunks(cx - 1, cz - 1, 3)
     .filter((c) => c.positions).map((c) => new ChunkCollider(c.cx, c.cz, c.positions));
   const world = { getCollisionMeshesNear: () => rock.slice(), ensureChunksAround() {} };
   const player = new Player(new THREE.PerspectiveCamera(), world, new THREE.Scene(), { x, y, z, yaw: yaw * Math.PI / 180 });
   player.keys.forward = true;
+  player.maxStamina = player.stamina = maxStamina;
+  player.canClimb = player.canHook = !locked;
   let climbed = false, top = y, picks = 0, maxPickDistance = 0;
   for (let f = 0; f < seconds * 60; f++) {
     player.update(1 / 60, { onPick: () => picks++ });
@@ -50,6 +52,22 @@ test('the picks keep up with the climb and are put away after it', () => {
   player.keys.forward = false;
   for (let f = 0; f < 30; f++) player.update(1 / 60);
   assert.ok(player.picks.hands.every((h) => !h.mesh.visible));
+});
+
+test('a short stamina bar climbs as far as a full one', () => {
+  // Ledges are spaced for CLIMB_RANGE, so anything less would be a trap
+  const full = climb(...STEEP_WALL, { staminaAtGrab: 0.2 });
+  const short = climb(...STEEP_WALL, { staminaAtGrab: 0.2 * 0.4, maxStamina: 0.4 });
+  assert.ok(Math.abs(full.rise - short.rise) < 1, `${full.rise.toFixed(1)}m and ${short.rise.toFixed(1)}m`);
+});
+
+test('climbing and the hook do nothing while locked', () => {
+  let refused = false;
+  const { climbed } = climb(...WALL, { seconds: 4, locked: true, onFrame: (p) => {
+    refused ||= p.wallRefused;
+    assert.equal(p.fireGrapple(), 'locked');
+  } });
+  assert.ok(!climbed && refused);
 });
 
 test('running out of stamina lets go of the wall', () => {
@@ -105,9 +123,9 @@ test('the hook breaks out of canyon rock and sand, and holds elsewhere', () => {
   };
   const canyon = fire(120, 708, 3870, 0);
   assert.equal(canyon.result, 'rock');
-  assert.ok(!canyon.player.isGrappling && canyon.player.grappleRopeMesh.visible);
+  assert.ok(!canyon.player.isGrappling && canyon.player.hook.visible);
   for (let f = 0; f < 60; f++) canyon.player.update(1 / 60);
-  assert.ok(!canyon.player.grappleRopeMesh.visible, 'the rope is put away');
+  assert.ok(!canyon.player.hook.visible, 'the rope is put away');
   assert.equal(fire(-700, findTopSurfaceY(-700, -3900) + 0.5, -3900, 180).result, 'sand');
   const start = fire(...WALL.slice(0, 3), WALL[3] + 90);
   assert.equal(start.result, 'holds');

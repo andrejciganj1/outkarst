@@ -25,9 +25,9 @@ export class HookSlip {
     return this.time > 0;
   }
 
-  start(anchor, from, ground) {
+  start(anchor, from, ground, flight = 0) {
     this.material.color.set(COLORS[ground]);
-    this.time = DURATION;
+    this.time = DURATION + flight; // It has to get there first
     this.point.copy(anchor);
     this._drift.copy(from).sub(anchor);
     const distance = this._drift.length() || 1;

@@ -40,9 +40,10 @@ export const HAZE_WGSL = /* wgsl */ `
 const worldHaze = wgslFn(HAZE_WGSL);
 const uTime = uniform(0);
 
-export function addHaze(material) {
+// color: what to put behind the air, by default the lit surface
+export function addHaze(material, color = output.rgb) {
   material.fog = false;
-  material.outputNode = vec4(worldHaze(output.rgb, positionWorld, cameraPosition, uTime), output.a);
+  material.outputNode = vec4(worldHaze(color, positionWorld, cameraPosition, uTime), output.a);
   return material;
 }
 
