@@ -605,8 +605,10 @@ function animate(frameTime = performance.now()) {
     });
     watcher.update(dt, elapsed, player, {
       onAlert: () => audio.playWatcherAlert(),
+      onLock: () => audio.playLock(),
       onCaught: () => triggerCaught('CONSUMED BY THE ARBITER'),
     });
+    player.tremor = watcher.menace;
     laserTowers.update(dt, elapsed, player, {
       onLaserChargeStart: () => audio.playLaserCharge(),
       onLaserFire: () => audio.playLaserFire(),

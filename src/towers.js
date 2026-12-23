@@ -4,6 +4,7 @@ import {
 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { rockAlong, rockBetween } from './collision.js';
+import { createGlowTexture } from './glow.js';
 import { addHaze } from './haze.js';
 import { findTopSurfaceY } from './volumetricWorld.js';
 
@@ -61,19 +62,6 @@ const TOWER_LAYOUT = [
 // half the screen; this one is never wider than a small angle, nor thinner than about a pixel far away.
 const BEAM_HALF_STEPS = 24;
 const BEAM_GLOW = 4; // Width of the glow, in beam widths
-
-function createGlowTexture() {
-  const size = 64, data = new Uint8Array(size * size * 4);
-  for (let i = 0; i < size * size; i++) {
-    const r = Math.hypot((i % size) - 31.5, Math.floor(i / size) - 31.5) / 32;
-    const v = Math.min(1, Math.exp(-r * r * 40) + 0.35 * Math.max(0, 1 - r) ** 3);
-    data.set([255 * v, 255 * v, 255 * v, 255], i * 4);
-  }
-  const texture = new THREE.DataTexture(data, size, size);
-  texture.minFilter = texture.magFilter = THREE.LinearFilter;
-  texture.needsUpdate = true;
-  return texture;
-}
 
 function createBeamGeometry() {
   const position = [], index = [];

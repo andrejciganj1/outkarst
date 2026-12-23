@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { burnAt, burnColor } from './burn.js';
 import { addHaze } from './haze.js';
 import { attribute, cameraPosition, cameraViewMatrix, clamp, float, positionLocal, positionWorld, select, uniform, vec3, vec4, vertexColor, wgslFn } from 'three/tsl';
 
@@ -136,9 +137,10 @@ export function createTerrainMaterial() {
 
   const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0.05, flatShading: true, side: THREE.FrontSide });
   mat.positionNode = covered.select(vec3(0, -1e5, 0), positionLocal);
-  mat.colorNode = unpackColor(data.x).mul(float(1).add(detail.w));
+  const burn = burnAt(positionWorld); // Where the Arbiter looks, or just looked
+  mat.colorNode = unpackColor(data.x).mul(float(1).add(detail.w)).mul(float(1).sub(burn.char.mul(0.72)));
   mat.roughnessNode = clamp(float(0.9).sub(detail.w.mul(0.25)), 0.74, 0.98);
-  mat.emissiveNode = CAVE_GLOW.mul(normal.dot(CAVE_GLOW_DIR).mul(0.5).add(0.6)).mul(float(1).add(detail.w));
+  mat.emissiveNode = CAVE_GLOW.mul(normal.dot(CAVE_GLOW_DIR).mul(0.5).add(0.6)).mul(float(1).add(detail.w)).add(burnColor(burn.glow));
   mat.normalNode = cameraViewMatrix.mul(vec4(normal, 0)).xyz;
   return addHaze(mat);
 }

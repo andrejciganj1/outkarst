@@ -119,6 +119,8 @@ export class Player {
 
     this.climber = new Climber(this);
     this.picks = new ClimbingPicks(scene);
+    this.tremor = 0; // 0..1: the ground shakes when the Arbiter's beam is close
+    this._tremorTime = 0;
     this._jolt = 0; // Camera kick from a pick hitting rock, 1 fading to 0
     this._joltSide = 1;
     this._offWall = false;
@@ -447,7 +449,9 @@ export class Player {
       this.position.z + this.leanOffset.z + this.climber.head.z
     );
     const roll = -this.lean * 0.18 - this._jolt * this._joltSide * 0.02;
-    this._euler.set(this.pitch - this._jolt * 0.032, this.yaw, roll, 'YXZ');
+    const t = this._tremorTime, shake = this.tremor * 0.0045; // Small: the player still has to aim
+    const shakeX = (Math.sin(t * 41) + Math.sin(t * 67 + 1)) * shake, shakeY = (Math.sin(t * 37 + 2) + Math.sin(t * 59)) * shake * 0.6;
+    this._euler.set(this.pitch - this._jolt * 0.032 + shakeX, this.yaw + shakeY, roll + shakeY, 'YXZ');
     this.camera.quaternion.setFromEuler(this._euler);
   }
 
@@ -556,6 +560,7 @@ export class Player {
     const climbing = climber.active;
     if (climbing) climber.update(dt, rock, moveF, moveR);
     climber.updateHead(dt, rock);
+    this._tremorTime = (this._tremorTime + dt) % 1000;
     this._jolt *= Math.exp(-dt * 8);
     this.picks.update(dt, this, rock, (side) => {
       this._jolt = 1;

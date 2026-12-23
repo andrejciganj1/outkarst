@@ -221,7 +221,7 @@ export function buildVolumetricWorld(scene, renderer) {
   buffInstMesh.instanceMatrix.needsUpdate = true;
   scene.add(buffInstMesh);
 
-  // 6. THE SANCTUM & INVERTED OBSIDIAN PYLON
+  // 6. THE SANCTUM: six pylons and an altar, right beneath the Arbiter
   const sanctumGroup = new THREE.Group();
   const baseGroundY = getMacroElevation(SANCTUM_POS.x, SANCTUM_POS.z) + 10;
   sanctumGroup.position.set(SANCTUM_POS.x, baseGroundY, SANCTUM_POS.z);
@@ -246,11 +246,6 @@ export function buildVolumetricWorld(scene, renderer) {
     sanctumPylons.push(pMesh);
   }
   extraSolidGroups.push({ meshes: sanctumPylons, x: SANCTUM_POS.x, z: SANCTUM_POS.z, radius: 90, radiusSq: 90 * 90 });
-
-  const invertedPyramid = new THREE.Mesh(new THREE.ConeGeometry(160, 1250, 4), obsidianMat);
-  invertedPyramid.rotation.x = Math.PI;
-  invertedPyramid.position.y = 920;
-  sanctumGroup.add(invertedPyramid);
 
   const altar = new THREE.Mesh(
     new THREE.OctahedronGeometry(5.0, 0),
@@ -328,7 +323,6 @@ export function buildVolumetricWorld(scene, renderer) {
       altar.rotation.y = elapsed * 0.7;
       altar.position.y = 6.5 + Math.sin(elapsed * 2.1) * 0.65;
       sanctumLight.intensity = 130 + Math.sin(elapsed * 3.0) * 18;
-      invertedPyramid.rotation.y = elapsed * 0.04;
 
       if (playerPos) {
         const px = playerPos.x;
