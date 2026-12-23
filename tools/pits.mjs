@@ -1,6 +1,6 @@
 #!/usr/bin/env node
 // Looks for pits: places a player can fall into but cannot climb out of.
-//   npm run pits [-- --squares=<n>] [--seed=<n>]
+//   npm run pits [-- --squares=<n>] [--seed=<n>] [--from=<z>] [--to=<z>] [--within=<x>]   (metres, default the whole map)
 // Samples 550m squares of the collision mesh and follows its surface: walk on gentle slopes, climb steep ones on one
 // stamina bar (constants from src/climbing.js), drop anywhere. Hopping and the hook are ignored; body width too.
 import { isMainThread, parentPort, Worker } from 'node:worker_threads';
@@ -9,7 +9,7 @@ import { fileURLToPath } from 'node:url';
 import { climbCost, CLIMB_RANGE, WALKABLE_Y } from '../src/climbing.js';
 import { buildCollisionChunks, CHUNK_WORLD_SIZE } from '../src/terrainMath.js';
 
-const KNOWN_PITS = 13; // In the default sample; needs exits in the terrain (see ROADMAP.md). More than this fails.
+const KNOWN_PITS = 26; // In the default sample, all where the hook still holds. Needs exits in the terrain (see ROADMAP.md). More than this fails.
 const CHUNKS = 5;
 const SIZE = CHUNKS * CHUNK_WORLD_SIZE;
 const CELL = 2.5;
@@ -160,6 +160,8 @@ function searchSquare([cx, cz]) {
 if (isMainThread) {
   const option = (name, fallback) => Number(process.argv.find((a) => a.startsWith(`--${name}=`))?.split('=')[1] ?? fallback);
   const squares = option('squares', 60), startSeed = option('seed', 8);
+  const within = option('within', 45 * CHUNK_WORLD_SIZE) / CHUNK_WORLD_SIZE; // Metres to either side of the route
+  const from = option('from', 7040) / CHUNK_WORLD_SIZE, to = option('to', -7040) / CHUNK_WORLD_SIZE;
   if (![squares, startSeed].every((n) => Number.isInteger(n) && n > 0)) {
     console.error('--squares and --seed must be positive integers');
     process.exit(2);
@@ -167,7 +169,7 @@ if (isMainThread) {
   let seed = startSeed;
   const random = () => (seed = (seed * 16807) % 2147483647) / 2147483647;
   const jobs = Array.from({ length: squares }, (_, i) => [
-    Math.round((random() - 0.5) * 90), Math.round(90 - ((i + random()) / squares) * 175),
+    Math.round((random() - 0.5) * 2 * within), Math.round(from - ((i + random()) / squares) * (from - to)),
   ]);
   const found = [];
   const workers = Math.max(1, Math.min(6, availableParallelism() - 2));
@@ -185,7 +187,7 @@ if (isMainThread) {
   const pits = found.flat().sort((a, b) => b.size - a.size);
   console.log(`${squares} squares: ${pits.length} pits in ${found.length} squares`);
   for (const p of pits.slice(0, 10)) console.log(`  ${p.size} m2 at ?pos=${p.x},${p.y},${p.z}`);
-  const isDefault = squares === 60 && startSeed === 8;
+  const isDefault = squares === 60 && startSeed === 8 && within === 45 && from === 64 && to === -64;
   if (isDefault && pits.length > KNOWN_PITS) {
     console.log(`FAIL: more than the ${KNOWN_PITS} known pits`);
     process.exit(1);

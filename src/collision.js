@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { buildCollisionChunks, CELLS_XZ, CHUNK_WORLD_SIZE, VOXEL_SIZE } from './terrainMath.js';
+import { buildCollisionChunks, CELLS_XZ, CHUNK_WORLD_SIZE, raymarchWorldDensity, VOXEL_SIZE } from './terrainMath.js';
 
 const _a = new THREE.Vector3();
 const _b = new THREE.Vector3();
@@ -11,6 +11,7 @@ const _hit = new THREE.Vector3();
 export class ChunkCollider extends THREE.Object3D {
   constructor(cx, cz, positions) {
     super();
+    this.isTerrain = true;
     this.positions = positions;
     this.originX = cx * CHUNK_WORLD_SIZE;
     this.originZ = cz * CHUNK_WORLD_SIZE;
@@ -119,6 +120,33 @@ export class ChunkCollider extends THREE.Object3D {
   }
 }
 
+const _sight = new THREE.Raycaster();
+const _toTarget = new THREE.Vector3();
+
+// Does rock hide the target (the player's head) from the source (the Arbiter, a tower)? Around the target this asks the
+// collision mesh, which is the rock being drawn. The raw density, used further away, is off by a few metres near edges.
+// skip: metres next to the source to ignore.
+export function rockBetween(collision, source, target, skip) {
+  const dir = _toTarget.copy(target).sub(source);
+  let far = dir.length();
+  dir.divideScalar(far);
+  far -= 1.2;
+  if (far <= skip) return false;
+  const meshes = collision.meshesNear(target.x, target.z);
+  if (collision.isLoadedAround(target.x, target.z)) {
+    // As far as the mesh is certain to reach
+    const reach = Math.min(far - skip, CHUNK_WORLD_SIZE / Math.max(0.2, Math.hypot(dir.x, dir.z)));
+    _sight.set(target, dir.clone().negate());
+    _sight.near = 0.05;
+    _sight.far = reach;
+    if (_sight.intersectObjects(meshes, false).length > 0) return true;
+    far -= reach;
+  }
+  // Finer steps just beyond the mesh, where most cover is: long ones jump over edges
+  const fine = Math.max(skip, far - 200);
+  return raymarchWorldDensity(source, dir, fine, far, null, 5) >= 0 || raymarchWorldDensity(source, dir, skip, fine) >= 0;
+}
+
 const createChunkWorker = () => new Worker(new URL('./chunkWorker.js', import.meta.url), { type: 'module' });
 
 // Keeps the 3x3 collision chunks around the player loaded, streaming new ones from Web Workers.
@@ -208,6 +236,14 @@ export class CollisionCache {
     this.pending = [];
     if (this._missing().length === 0) return;
     for (const chunk of buildCollisionChunks(this.cx - 1, this.cz - 1, 3)) this._store(chunk);
+  }
+
+  isLoadedAround(x, z) {
+    const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
+    for (let dz = -1; dz <= 1; dz++) {
+      for (let dx = -1; dx <= 1; dx++) if (!this.chunks.has(`${cx + dx},${cz + dz}`)) return false;
+    }
+    return true;
   }
 
   meshesNear(x, z) {

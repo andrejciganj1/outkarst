@@ -2,12 +2,14 @@ import * as THREE from 'three/webgpu';
 import {
   findTopSurfaceY,
   getMacroElevation,
+  SANCTUM_POS,
   SPAWN_POS,
   WORLD_HALF_X,
-  WORLD_HALF_Z,
 } from './volumetricWorld.js';
 import { Climber } from './climbing.js';
+import { HookSlip } from './hookSlip.js';
 import { ClimbingPicks } from './picks.js';
+import { softGround } from './terrainMath.js';
 
 const STAND_EYE_HEIGHT = 1.35;
 const CROUCH_EYE_HEIGHT = 0.72;
@@ -21,10 +23,11 @@ const FLASHLIGHT_CLIMBING = 5; // Rock at arm's length would be plain white at f
 const GRAVITY = 22.0; // Climb (hold W at a wall) or use the Grappling Hook (LMB) to scale cliffs
 const JUMP_VELOCITY = 8.8; // ~1.75m grounded hop
 
-const GRAPPLE_MAX_RANGE = 85.0;
+const GRAPPLE_MAX_RANGE = 60.0; // Links most of the spires to a neighbour
 const GRAPPLE_MIN_RANGE = 3.2;
 const GRAPPLE_PULL_SPEED = 32.0;
 const GRAPPLE_COOLDOWN = 0.42;
+const GRAPPLE_SLIP_COOLDOWN = 0.8;
 
 export class Player {
   constructor(camera, world, scene, customSpawn = null) {
@@ -54,8 +57,10 @@ export class Player {
     // Grappling Hook state & 3D tether visuals
     this.isGrappling = false;
     this.grappleInRange = false;
+    this.grappleSoft = false; // Something in range, but too soft to hold
     this.grappleCooldown = 0;
     this.grappleAnchor = new THREE.Vector3();
+    this.hookSlip = new HookSlip(scene);
     this._grappleScanTick = 0;
 
     const ropeGeo = new THREE.CylinderGeometry(0.036, 0.036, 1, 6, 1, true);
@@ -203,6 +208,7 @@ export class Player {
     this.bobPhase = 0;
     this.stepAccum = 0;
     this.releaseGrapple(false);
+    this._endSlip();
     this.grappleCooldown = 0;
     this.climber.reset();
     this.picks.reset();
@@ -263,33 +269,44 @@ export class Player {
     this.isGrounded = true;
   }
 
+  // 'holds', 'rock' or 'sand' (too soft, it breaks out) or null when nothing is in reach
   _findGrappleTarget(outPoint) {
     this.camera.getWorldDirection(this._lookDir);
     const origin = this.camera.position;
 
-    // Collision meshes only. The 3x3 chunks always reach at least 110m, past the grapple's 85m, and raw density
+    // Collision meshes only. The 3x3 chunks always reach at least 110m, past the grapple's reach, and raw density
     // would offer anchors on pruned rock that is neither drawn nor solid.
     const meshes = this.world.getCollisionMeshesNear(this.position.x, this.position.z);
     this.raycaster.set(origin, this._lookDir);
     this.raycaster.near = GRAPPLE_MIN_RANGE;
     this.raycaster.far = GRAPPLE_MAX_RANGE;
     const hits = this.raycaster.intersectObjects(meshes, false);
-    if (hits.length === 0) return false;
+    if (hits.length === 0) return null;
     outPoint.copy(hits[0].point);
-    return true;
+    return (hits[0].object.isTerrain && softGround(outPoint.x, outPoint.y, outPoint.z)) || 'holds';
   }
 
+  // Returns 'holds', 'rock' or 'sand' (it hit, but broke out) or null
   fireGrapple() {
-    if (this.grappleCooldown > 0 || this.isGrappling || this.staminaExhausted) return false;
-    if (!this._findGrappleTarget(this.grappleAnchor)) return false;
+    if (this.grappleCooldown > 0 || this.isGrappling || this.staminaExhausted) return null;
+    const target = this._findGrappleTarget(this.grappleAnchor);
+    if (!target) return null;
+    if (target !== 'holds') {
+      this.grappleCooldown = GRAPPLE_SLIP_COOLDOWN;
+      this.hookSlip.start(this.grappleAnchor, this.camera.position, target);
+      this.grapplePitonMesh.visible = true;
+      this.grappleRopeMesh.visible = true;
+      this._updateGrappleVisual();
+      return target;
+    }
+    this.hookSlip.stop();
     this.climber.release();
     this.isGrappling = true;
     this.isGrounded = false;
-    this.grapplePitonMesh.position.copy(this.grappleAnchor);
     this.grapplePitonMesh.visible = true;
     this.grappleRopeMesh.visible = true;
     this._updateGrappleVisual();
-    return true;
+    return target;
   }
 
   releaseGrapple(withVault = false) {
@@ -305,8 +322,15 @@ export class Player {
     return true;
   }
 
+  _endSlip() {
+    this.hookSlip.stop();
+    this.grappleRopeMesh.visible = this.grapplePitonMesh.visible = this.isGrappling;
+  }
+
   _updateGrappleVisual() {
-    if (!this.isGrappling) return;
+    if (!this.isGrappling && !this.hookSlip.active) return;
+    const end = this.isGrappling ? this.grappleAnchor : this.hookSlip.point;
+    this.grapplePitonMesh.position.copy(end);
     // Anchor rope start at lower-right of camera view (hip/wrist launcher)
     const rightX = Math.cos(this.yaw);
     const rightZ = -Math.sin(this.yaw);
@@ -315,7 +339,7 @@ export class Player {
       this.camera.position.y - 0.34,
       this.camera.position.z + rightZ * 0.42
     );
-    this._grappleVec.copy(this.grappleAnchor).sub(this._grappleHandPos);
+    this._grappleVec.copy(end).sub(this._grappleHandPos);
     const len = this._grappleVec.length();
     if (len < 0.05) return;
     this.grappleRopeMesh.position.copy(this._grappleHandPos).addScaledVector(this._grappleVec, 0.5);
@@ -350,6 +374,7 @@ export class Player {
   loadSaveState(data) {
     if (!data) return;
     this.releaseGrapple(false);
+    this._endSlip();
     this.climber.reset();
     this.picks.reset();
     this._jolt = 0;
@@ -457,7 +482,7 @@ export class Player {
       }
     } else {
       this.isSprinting = false;
-      if (!climbing && !this._offWall) this.stamina = Math.min(1, this.stamina + dt * (hasInput ? 0.18 : 0.30));
+      if (!climbing && !this.isGrappling && !this._offWall) this.stamina = Math.min(1, this.stamina + dt * (hasInput ? 0.18 : 0.30));
       if (this.staminaExhausted && this.stamina > 0.25) this.staminaExhausted = false;
     }
 
@@ -473,7 +498,9 @@ export class Player {
     // Check crosshair grapple target availability every 2nd frame for HUD reticle highlight
     this._grappleScanTick++;
     if (!this.isGrappling && (this._grappleScanTick & 1) === 0) {
-      this.grappleInRange = this.grappleCooldown <= 0 && !this.staminaExhausted && this._findGrappleTarget(this._grappleTargetTmp);
+      const target = this.grappleCooldown <= 0 && !this.staminaExhausted ? this._findGrappleTarget(this._grappleTargetTmp) : null;
+      this.grappleInRange = target === 'holds';
+      this.grappleSoft = target !== null && target !== 'holds';
     }
 
     if (!this._updateClimb(dt, collisionMeshes, moveF, moveR, callbacks)) {
@@ -510,6 +537,10 @@ export class Player {
 
     this._updateLean(dt, collisionMeshes);
     this._syncCamera(bobOffset);
+    if (this.hookSlip.active) {
+      this.hookSlip.update(dt);
+      if (!this.hookSlip.active) this._endSlip();
+    }
     this._updateGrappleVisual();
   }
 
@@ -635,6 +666,9 @@ export class Player {
                 if (pen > 0.001) {
                   this.position.x -= dir.x * pen;
                   this.position.z -= dir.z * pen;
+                  // The next directions see what is left of the overlap; otherwise one wall pushes three times
+                  this._rayOrigin.x -= dir.x * pen;
+                  this._rayOrigin.z -= dir.z * pen;
                   const velInto = this.velocity.x * dir.x + this.velocity.z * dir.z;
                   if (velInto > 0) {
                     this.velocity.x -= dir.x * velInto;
@@ -694,6 +728,6 @@ export class Player {
 
     // World bounds
     this.position.x = Math.max(-WORLD_HALF_X + 750, Math.min(WORLD_HALF_X - 750, this.position.x));
-    this.position.z = Math.max(-WORLD_HALF_Z + 800, Math.min(WORLD_HALF_Z - 450, this.position.z));
+    this.position.z = Math.max(SANCTUM_POS.z - 900, Math.min(SPAWN_POS.z + 290, this.position.z));
   }
 }

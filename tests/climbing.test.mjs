@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
 import { ChunkCollider } from '../src/collision.js';
-import { buildCollisionChunks, CHUNK_WORLD_SIZE } from '../src/terrainMath.js';
+import { buildCollisionChunks, CHUNK_WORLD_SIZE, findTopSurfaceY } from '../src/terrainMath.js';
 
 globalThis.window ??= { addEventListener() {} };
 globalThis.document ??= { pointerLockElement: null };
@@ -32,7 +32,8 @@ function climb(x, y, z, yaw, { staminaAtGrab = null, seconds = 20, onWall = null
   return { player, climbed, rise: top - y, picks, maxPickDistance };
 }
 
-const WALL = [-3100.5, 488, 915.4, 141]; // 14m high
+const WALL = [-514.6, 805.5, 6785.1, -114]; // 15m high, in the shelves
+const STEEP_WALL = [-446.1, 723.3, 6461, -167];
 
 test('holding forward against a wall climbs it and ends standing on the ledge', () => {
   const { player, climbed, rise } = climb(...WALL);
@@ -52,7 +53,7 @@ test('the picks keep up with the climb and are put away after it', () => {
 });
 
 test('running out of stamina lets go of the wall', () => {
-  const { player, climbed, rise } = climb(...WALL, { staminaAtGrab: 0.2 });
+  const { player, climbed, rise } = climb(...STEEP_WALL, { staminaAtGrab: 0.2 });
   assert.ok(climbed);
   assert.ok(player.staminaExhausted && !player.climber.active);
   assert.ok(rise < 8, `rose ${rise.toFixed(1)}m`);
@@ -61,7 +62,7 @@ test('running out of stamina lets go of the wall', () => {
 test('the camera stays out of the rock when climbing into an overhang', () => {
   const ray = new THREE.Raycaster(), chest = new THREE.Vector3(), dir = new THREE.Vector3();
   let frames = 0, through = 0;
-  climb(-135.1, 867, 10340.6, 11, { onFrame: ({ climber, position, camera }, rock) => {
+  climb(-462.5, 724.7, 6467.1, -166, { onFrame: ({ climber, position, camera }, rock) => {
     if (!climber.active) return;
     frames++;
     chest.copy(position).y += 0.7;
@@ -86,6 +87,49 @@ test('the grappling hook recovers while climbing', () => {
     if (frames === 40) assert.equal(p.grappleCooldown, 0);
   } });
   assert.ok(frames >= 40);
+});
+
+test('the hook breaks out of canyon rock and sand, and holds elsewhere', () => {
+  const fire = (x, y, z, yaw) => {
+    const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
+    const rock = buildCollisionChunks(cx - 1, cz - 1, 3)
+      .filter((c) => c.positions).map((c) => new ChunkCollider(c.cx, c.cz, c.positions));
+    const world = { getCollisionMeshesNear: () => rock.slice(), ensureChunksAround() {} };
+    const player = new Player(new THREE.PerspectiveCamera(), world, new THREE.Scene(), { x, y, z, yaw: yaw * Math.PI / 180 });
+    player.pitch = -0.25;
+    player.update(1 / 60);
+    player.camera.updateMatrixWorld();
+    const result = player.fireGrapple();
+    for (let f = 0; f < 5; f++) player.update(1 / 60);
+    return { player, result };
+  };
+  const canyon = fire(120, 708, 3870, 0);
+  assert.equal(canyon.result, 'rock');
+  assert.ok(!canyon.player.isGrappling && canyon.player.grappleRopeMesh.visible);
+  for (let f = 0; f < 60; f++) canyon.player.update(1 / 60);
+  assert.ok(!canyon.player.grappleRopeMesh.visible, 'the rope is put away');
+  assert.equal(fire(-700, findTopSurfaceY(-700, -3900) + 0.5, -3900, 180).result, 'sand');
+  const start = fire(...WALL.slice(0, 3), WALL[3] + 90);
+  assert.equal(start.result, 'holds');
+  assert.ok(start.player.isGrappling);
+});
+
+test('a wall pushes the player out by the overlap, not several times over', () => {
+  const face = (w, h, place) => {
+    const mesh = new THREE.Mesh(new THREE.PlaneGeometry(w, h));
+    place(mesh);
+    mesh.updateMatrixWorld();
+    return mesh;
+  };
+  const rock = [
+    face(40, 40, (m) => { m.rotation.x = -Math.PI / 2; m.position.y = 1000; }),
+    face(40, 40, (m) => { m.position.set(0, 1000, 0); }), // Faces +z
+  ];
+  const world = { getCollisionMeshesNear: () => rock.slice(), ensureChunksAround() {} };
+  const player = new Player(new THREE.PerspectiveCamera(), world, new THREE.Scene(), { x: 0, y: 1000, z: 5, yaw: 0 });
+  player.position.set(0, 1000, 0.5);
+  player.update(1 / 60);
+  assert.ok(player.position.z > 0.9 && player.position.z < 1.05, `ended ${player.position.z.toFixed(2)}m from the wall`);
 });
 
 test('leaning rock is cheaper to climb than a vertical wall, overhangs dearer', () => {

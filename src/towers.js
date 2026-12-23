@@ -1,4 +1,8 @@
 import * as THREE from 'three/webgpu';
+import {
+  attribute, cameraProjectionMatrix, clamp, cross, dot, float, max, normalize, normalView, positionViewDirection, pow, smoothstep, uniform, varying, vec4,
+} from 'three/tsl';
+import { rockBetween } from './collision.js';
 import { findTopSurfaceY, raymarchWorldDensity } from './volumetricWorld.js';
 
 export const TOWER_RANGE = 1000; // 1.0 km laser engagement range
@@ -10,37 +14,83 @@ const COOLDOWN_DURATION = 1.85;
 const BLAST_HIT_RADIUS = 2.4;
 const BEAM_SEGMENT_HIT_RADIUS = 1.15;
 
-// 28 strategically placed Laser Towers across the 20km continent!
+// Laser towers from the start to the Sanctum. Ids are stored in saves.
 const TOWER_LAYOUT = [
-  { id: 't0', x: 85, z: 9720 },     // First sentinel guarding the Alpine descent
-  { id: 't1', x: -520, z: 8950 },
-  { id: 't2', x: 640, z: 8420 },
-  { id: 't3', x: -1150, z: 7850 },
-  { id: 't4', x: 180, z: 7350 },
-  { id: 't5', x: -180, z: 6420 },   // Red-Rock Canyon guardian
-  { id: 't6', x: 1120, z: 6100 },
-  { id: 't7', x: -920, z: 5450 },
-  { id: 't8', x: 540, z: 4850 },
-  { id: 't9', x: -420, z: 4150 },
-  { id: 't10', x: 1280, z: 3650 },
-  { id: 't11', x: 160, z: 3150 },
-  { id: 't12', x: -1080, z: 2550 },
-  { id: 't13', x: -380, z: 1850 },  // Shattered Highlands sentries
-  { id: 't14', x: 760, z: 1250 },
-  { id: 't15', x: -860, z: 520 },
-  { id: 't16', x: 340, z: -150 },
-  { id: 't17', x: -320, z: -850 },
+  { id: 't0', x: 150, z: 6830 },
+  { id: 't1', x: -486, z: 6097 },
+  { id: 't2', x: 610, z: 5971 },
+  { id: 't3', x: -933, z: 5387 },
+  { id: 't5', x: -90, z: 4464 },
+  { id: 't6', x: 1122, z: 4253 },
+  { id: 't7', x: -693, z: 4088 },
+  { id: 't8', x: 501, z: 3239 },
+  { id: 't10', x: 1126, z: 2164 },
+  { id: 't11', x: 607, z: 2167 },
+  { id: 't12', x: -1649, z: 1591 },
+  { id: 't13', x: -61, z: 713 },
+  { id: 't14', x: 1082, z: 651 },
+  { id: 't16', x: 103, z: -343 },
+  { id: 't17', x: -420, z: -1200 },
   { id: 't18', x: 1140, z: -1450 },
-  { id: 't19', x: 420, z: -2150 },
-  { id: 't20', x: -940, z: -2750 },
-  { id: 't21', x: -180, z: -3450 },
-  { id: 't22', x: 780, z: -4150 },
-  { id: 't23', x: -640, z: -4750 },
-  { id: 't24', x: 240, z: -5450 },
-  { id: 't25', x: -820, z: -6150 },
-  { id: 't26', x: 560, z: -6850 },
-  { id: 't27', x: -240, z: -7650 },
+  { id: 't20', x: -940, z: -2327 },
+  { id: 't21', x: -180, z: -2653 },
+  { id: 't22', x: 780, z: -3650 },
+  { id: 't24', x: 240, z: -4600 },
+  { id: 't26', x: 620, z: -5830 },
+  { id: 't27', x: -430, z: -6560 },
 ];
+
+// A beam is a ribbon turned towards the camera. Beams are aimed at the player's eyes, so a plain cylinder would fill
+// half the screen; this one is never wider than a small angle, nor thinner than about a pixel far away.
+const BEAM_HALF_STEPS = 24;
+const BEAM_GLOW = 4; // Width of the glow, in beam widths
+
+function createBeamGeometry() {
+  const position = [], index = [];
+  for (let i = -BEAM_HALF_STEPS; i <= BEAM_HALF_STEPS; i++) {
+    const t = i / BEAM_HALF_STEPS;
+    position.push(t, -1, 0, t, 0, 0, t, 1, 0); // The middle row keeps the bright line straight where the ribbon tapers
+    if (i < BEAM_HALF_STEPS) {
+      const v = (i + BEAM_HALF_STEPS) * 3;
+      for (const k of [v, v + 1]) index.push(k, k + 3, k + 1, k + 1, k + 3, k + 4);
+    }
+  }
+  const geometry = new THREE.BufferGeometry();
+  geometry.setAttribute('position', new THREE.Float32BufferAttribute(position, 3));
+  geometry.setIndex(index);
+  return geometry;
+}
+
+// Works in view space, with the camera at 0: world coordinates in the thousands make a beam that passes close by wobble
+function createBeamMaterial() {
+  const beam = {
+    from: uniform(new THREE.Vector3()), to: uniform(new THREE.Vector3()),
+    radius: uniform(0.05), color: uniform(new THREE.Color()), opacity: uniform(0),
+  };
+  const place = attribute('position', 'vec3');
+  const span = beam.to.sub(beam.from);
+  const length = max(span.length(), 0.01);
+  const dir = span.div(length);
+  // Steps are packed closely around the point nearest to the camera, where the width changes fastest
+  const nearest = clamp(dot(beam.from.negate(), dir), 0, length);
+  const along = clamp(nearest.add(place.x.mul(place.x).mul(place.x).mul(length)), 0, length);
+  const center = beam.from.add(dir.mul(along));
+  const toCamera = center.negate();
+  const distance = max(toCamera.length(), 0.01);
+  const width = clamp(beam.radius, distance.mul(0.0011), distance.mul(beam.radius.mul(0.02).add(0.0014)));
+  const side = normalize(cross(dir, toCamera).add(1e-5));
+
+  const material = new THREE.MeshBasicNodeMaterial({
+    transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, side: THREE.DoubleSide, fog: false,
+  });
+  material.vertexNode = cameraProjectionMatrix.mul(vec4(center.add(side.mul(place.y).mul(width).mul(BEAM_GLOW)), 1));
+  const across = varying(place.y.abs());
+  const core = float(1).sub(smoothstep(0.6 / BEAM_GLOW, 1.4 / BEAM_GLOW, across));
+  const glow = pow(float(1).sub(across), 2).mul(0.35);
+  material.colorNode = beam.color.add(core.mul(0.1));
+  material.opacityNode = max(core, glow).mul(beam.opacity).mul(smoothstep(0.4, 3, varying(distance)));
+  return { material, beam };
+}
 
 export class LaserTowerManager {
   constructor(scene, world) {
@@ -82,7 +132,7 @@ export class LaserTowerManager {
       flatShading: true,
     });
 
-    // Shared geometries across all 28 towers (20x less GPU memory & faster boot!)
+    // Shared geometries across all towers (20x less GPU memory & faster boot!)
     const height = 24;
     const coreHalf = 7.0;
     const rampWidth = 4.2;
@@ -94,11 +144,9 @@ export class LaserTowerManager {
     const entryLen = 26;
     const entrySlope = 0.26; // ~15 deg easy walk-on slope
 
-    const beamGeo = new THREE.CylinderGeometry(1, 1, 1, 8, 1, true);
-    beamGeo.rotateX(Math.PI / 2);
-    beamGeo.translate(0, 0, 0.5);
+    const beamGeo = createBeamGeometry();
 
-    const shaftGeo = new THREE.BoxGeometry(coreHalf * 2, height + 12, coreHalf * 2);
+    const shaftGeo = new THREE.BoxGeometry(coreHalf * 2, height + 11, coreHalf * 2); // Ends inside the deck: level with it, the two flicker
     const topDeckGeo = new THREE.BoxGeometry(coreHalf * 2 + 0.8, 1.4, coreHalf * 2 + 0.8);
     const landingGeo = new THREE.BoxGeometry(rampWidth + 0.8, 1.2, rampWidth + 0.8);
     const rampGeo = new THREE.BoxGeometry(rampLen + 0.6, 1.1, rampWidth + 0.6);
@@ -133,7 +181,7 @@ export class LaserTowerManager {
 
       // 1. Solid central tower shaft (14m x 14m)
       const shaft = new THREE.Mesh(shaftGeo, towerMat);
-      shaft.position.y = height * 0.5 - 6;
+      shaft.position.y = height * 0.5 - 6.5;
       shaft.castShadow = true;
       shaft.receiveShadow = true;
       group.add(shaft);
@@ -190,14 +238,15 @@ export class LaserTowerManager {
         }
 
         const landing = new THREE.Mesh(landingGeo, platformMat);
-        landing.position.set(sd.landX, segBaseY + rampRise - 0.6, sd.landZ);
+        landing.position.set(sd.landX, segBaseY + rampRise - 0.64, sd.landZ); // Just below the decks it overlaps
         landing.castShadow = true;
         landing.receiveShadow = true;
         group.add(landing);
       }
 
       const topBridge = new THREE.Mesh(topBridgeGeo, platformMat);
-      topBridge.position.set(-coreHalf + 0.5, height - 0.7, coreHalf - 0.5);
+      // Beside the last landing, clear of the last flight: over the flight it is a step nobody can walk up
+      topBridge.position.set(-coreHalf + 3.2, height - 0.72, R - 0.5);
       topBridge.castShadow = true;
       topBridge.receiveShadow = true;
       group.add(topBridge);
@@ -234,23 +283,23 @@ export class LaserTowerManager {
       group.add(antenna);
 
       // 5. Thin High-Energy Laser Beam Mesh
-      const beamMat = new THREE.MeshBasicMaterial({
-        color: 0xff2233,
-        transparent: true,
-        opacity: 0.0,
-        depthWrite: false,
-      });
+      const { material: beamMat, beam } = createBeamMaterial();
       const beamMesh = new THREE.Mesh(beamGeo, beamMat);
-      beamMesh.position.set(cfg.x, baseY + height + 4.2, cfg.z);
+      beamMesh.frustumCulled = false; // Its shape is only known to the shader
       beamMesh.visible = false;
+      const emitterPos = new THREE.Vector3(cfg.x, baseY + height + 4.2, cfg.z);
+      const beamEnd = new THREE.Vector3();
+      beamMesh.onBeforeRender = (_renderer, _scene, camera) => {
+        beam.from.value.copy(emitterPos).applyMatrix4(camera.matrixWorldInverse);
+        beam.to.value.copy(beamEnd).applyMatrix4(camera.matrixWorldInverse);
+      };
       this.scene.add(beamMesh);
 
-      const impactMat = new THREE.MeshBasicMaterial({
-        color: 0xff5533,
-        transparent: true,
-        opacity: 0.0,
-        depthWrite: false,
+      const impactMat = new THREE.MeshBasicNodeMaterial({
+        color: 0xff5533, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
       });
+      const impactOpacity = uniform(0);
+      impactMat.opacityNode = pow(max(dot(normalView, positionViewDirection), 0), 2).mul(impactOpacity); // Soft edge
       const impactMesh = new THREE.Mesh(impactGeo, impactMat);
       impactMesh.visible = false;
       this.scene.add(impactMesh);
@@ -274,15 +323,17 @@ export class LaserTowerManager {
         x: cfg.x,
         y: baseY,
         z: cfg.z,
-        emitterPos: new THREE.Vector3(cfg.x, baseY + height + 4.2, cfg.z),
+        emitterPos,
+        beamEnd,
         platformY: baseY + height + 0.9,
         group,
         coreMesh,
         coreMat,
         beamMesh,
-        beamMat,
+        beam,
         impactMesh,
         impactMat,
+        impactOpacity,
         disabled: false,
         state: 'IDLE', // 'IDLE' | 'CHARGING' | 'LOCKED_AIM' | 'FIRING' | 'COOLDOWN'
         timer: 0,
@@ -304,9 +355,7 @@ export class LaserTowerManager {
     if (dist < 4) return true;
     dir.divideScalar(dist);
 
-    const maxDist = dist - 1.2;
-    const hit = raymarchWorldDensity(emitterPos, dir, 14, maxDist, null);
-    if (hit >= 0) return false;
+    if (rockBetween(this.world.collision, emitterPos, targetPos, 14)) return false;
 
     const solids = this.world.getExtraSolidsNear(targetPos.x, targetPos.z, 30);
     if (solids.length > 0 && dist > 18) {
@@ -481,7 +530,7 @@ export class LaserTowerManager {
         t.impactMesh.visible = true;
         t.impactMesh.scale.setScalar(0.75 * fade + 0.22);
         t.impactMat.color.setHex(0xffaa66);
-        t.impactMat.opacity = 0.88 * fade;
+        t.impactOpacity.value = 0.88 * fade;
 
         // Check both impact zone AND beam shaft throughout the active discharge so you can't run through it!
         if (!t.hitThisShot && fade > 0.25) {
@@ -525,13 +574,12 @@ export class LaserTowerManager {
 
   _orientBeam(tower, targetPos, radius, opacity, colorHex, extendToTerrain = false) {
     this._clipBeamEnd(tower.emitterPos, targetPos, this._tmpTarget, extendToTerrain);
-    const dist = tower.emitterPos.distanceTo(this._tmpTarget);
+    const { beam } = tower;
     tower.beamMesh.visible = true;
-    tower.beamMesh.position.copy(tower.emitterPos);
-    tower.beamMesh.lookAt(this._tmpTarget);
-    tower.beamMesh.scale.set(radius, radius, dist);
-    tower.beamMat.color.setHex(colorHex);
-    tower.beamMat.opacity = opacity;
+    tower.beamEnd.copy(this._tmpTarget);
+    beam.radius.value = radius;
+    beam.color.value.setHex(colorHex);
+    beam.opacity.value = opacity;
     tower.impactMesh.position.copy(this._tmpTarget);
   }
 }

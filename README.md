@@ -1,6 +1,6 @@
 # OUTKARST
 
-A first-person 3D stealth and exploration game built with **Three.js** and **Vite**, set on the alien planet **Outkarst** across a **20 km procedural 3D volumetric continent**.
+A first-person 3D stealth and exploration game built with **Three.js** and **Vite**, set on the alien planet **Outkarst** across a **15 km procedural 3D volumetric continent**.
 
 Traverse towering cliffs, labyrinthine underground wormholes, natural sky-bridges, and open canyons beneath a blazing **Neutron Star Pulsar** while evading **Laser Sentinel Towers** and the sweeping gaze of **The Arbiter** — a colossal Astral Prism suspended above the northern Sanctum.
 
@@ -12,11 +12,11 @@ Traverse towering cliffs, labyrinthine underground wormholes, natural sky-bridge
 
 ## Features
 
-- **20 km 4-Layer Volumetric World**: Procedural 3D SDF terrain combining a multi-km continental heightfield, mid-scale massif peaks, variable karst chasm depth, and regional smooth-to-rugged biome modulation — featuring interconnected gyroid caves, wormholes, skylight shafts, natural cliff ramps, sky-bridges, and open basins.
-- **WebGPU 4-Ring GPU-Resident Clipmap**: Runs WGSL compute passes (2D column prepass, 3D SDF, thin-sheet pruner, parallel bedrock grounding, and Naive Surface Nets) directly into `StorageBufferAttribute` + `drawIndirect` (zero CPU readback), rendering real 3D volumetric terrain out to **~17.8 km diameter** (`5m / 15m / 45m / 140m` nested rings) with TSL procedural rock micro-detail and a seamless 20 km continental horizon mesh. Requires a WebGPU-capable browser (Chrome, Edge, or Safari 18+).
+- **15 km Volumetric World**: Six regions, each with its own shapes and landmark: stepped shelves, winding canyons, tall spires, arches and halls, sand dunes, and the crater around the Sanctum.
+- **WebGPU 5-Ring GPU-Resident Clipmap**: Runs WGSL compute passes (2D column prepass, 3D SDF, thin-sheet pruner, parallel bedrock grounding, and Naive Surface Nets) directly into `StorageBufferAttribute` + `drawIndirect` (zero CPU readback), rendering real 3D volumetric terrain out to **~17.8 km diameter** (`5m / 10m / 25m / 60m / 140m` nested rings) with TSL procedural rock micro-detail and a seamless 15 km continental horizon mesh. Requires a WebGPU-capable browser (Chrome, Edge, or Safari 18+).
 - **The Arbiter**: Colossal inverted obsidian pylon crowned by a rotating Astral Prism and gyroscopic rings at 1.92 km altitude. Its peripheral awareness detects you in the open and continuously turns its searchlight beam toward you.
-- **28 Climbable Laser Sentinel Towers**: 1 km engagement range with telegraphed predictive/spread laser fire. Climb each tower's 4-sided exterior spiral ramp and disable its core.
-- **Exploration Tools & Pickups**: 85m Grappling Hook with vault boost, Speed Surge buffs (> 10 km from the Arbiter), fluorescent green subterranean crystals, flashlight, `Q`/`E` lean-peek, circular shadow minimap, and local Save/Load.
+- **22 Climbable Laser Sentinel Towers**: 1 km engagement range with telegraphed predictive/spread laser fire. Climb each tower's 4-sided exterior spiral ramp and disable its core.
+- **Exploration Tools & Pickups**: 60m Grappling Hook with vault boost (red canyon rock and sand are too soft for it), Speed Surge buffs (> 10 km from the Arbiter), fluorescent green subterranean crystals, flashlight, `Q`/`E` lean-peek, circular shadow minimap, and local Save/Load.
 - **Procedural Web Audio**: Synthesized ambient dread drone, wind, heartbeat, Arbiter alert horn, laser charge/discharge, and footsteps — zero external audio assets.
 
 ## Controls
@@ -25,7 +25,7 @@ Traverse towering cliffs, labyrinthine underground wormholes, natural sky-bridge
 | --- | --- |
 | `W A S D` / Arrows | Move |
 | `Mouse` | Look |
-| `Left-Click` (hold) | Grappling Hook (85m); release or `Space` to vault |
+| `Left-Click` (hold) | Grappling Hook (60m); release or `Space` to vault |
 | `Shift` | Sprint |
 | `C` / `Ctrl` | Crouch |
 | `Space` | Jump |

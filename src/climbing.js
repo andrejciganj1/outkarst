@@ -94,11 +94,7 @@ export class Climber {
 
   // Changes the head offset so that nothing is between chest and head, or closer to the head than room
   _clear(head, rock, room) {
-    this._dir.copy(this._eye).add(head).sub(this._chest);
-    const length = this._dir.length() || 1;
-    this._dir.divideScalar(length);
-    const between = this._cast(this._chest, this._dir, length + room, rock);
-    if (between) head.addScaledVector(this._dir, Math.max(0, between.distance - room) - length);
+    this._keepInSight(head, rock, room);
     for (let pass = 0; pass < 3; pass++) {
       let moved = false;
       for (const dir of AROUND) {
@@ -108,8 +104,18 @@ export class Climber {
         head.addScaledVector(dir, hit.distance - room);
         moved = true;
       }
-      if (!moved) return;
+      if (!moved) break;
     }
+    this._keepInSight(head, rock, room); // In a tight corner, moving away from one face can push through another
+  }
+
+  // Pulls the head back towards the chest until there is no rock between them
+  _keepInSight(head, rock, room) {
+    this._dir.copy(this._eye).add(head).sub(this._chest);
+    const length = this._dir.length() || 1;
+    this._dir.divideScalar(length);
+    const between = this._cast(this._chest, this._dir, length + room, rock);
+    if (between) head.addScaledVector(this._dir, Math.max(0, between.distance - room) - length);
   }
 
   _standOff(n) {
