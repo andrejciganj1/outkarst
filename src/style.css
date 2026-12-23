@@ -143,6 +143,13 @@ body {
   box-shadow: 0 0 0 3px rgba(124, 232, 255, 0.25), 0 0 10px rgba(124, 232, 255, 0.75);
 }
 
+/* Rock in reach, but too soft for the hook */
+#crosshair.soft {
+  background: transparent;
+  transform: scale(1.8);
+  box-shadow: 0 0 0 0.7px rgba(214, 120, 84, 0.85);
+}
+
 #crosshair.grappling {
   background: #ffffff;
   transform: scale(2.0);

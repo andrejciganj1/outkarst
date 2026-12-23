@@ -3,7 +3,7 @@ import { regionTint } from './terrainMath.js';
 import { EYE_POS, WATCHER_REACH } from './watcher.js';
 
 const MAP_WORLD_X = 14000;
-const MAP_WORLD_Z = 22400;
+const MAP_WORLD_Z = 18400;
 const BAKED_RES = 256;
 
 /**
@@ -131,7 +131,7 @@ export class ShadowMinimap {
     }
     ctx.putImageData(img, 0, 0);
 
-    // 2. Speed Surge buff markers (luminous gold dots in the > 10km frontier)
+    // 2. Speed Surge buff markers (luminous gold dots beyond the Arbiter's reach)
     if (features.buffs) {
       ctx.fillStyle = '#ffe066';
       for (let i = 0; i < features.buffs.length; i++) {

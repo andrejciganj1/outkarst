@@ -4,7 +4,7 @@
 //   npm run verify                      all scenes, then the survey
 //   npm run verify -- survey            CPU/GPU parity at random places (--survey=<n>, default 100; --seed=<n>)
 //   npm run verify -- spawn canyon      named scenes
-//   npm run verify -- --at=-263,9709,355,-16     ad-hoc x,z[,yaw,pitch]
+//   npm run verify -- --at=120,3870,0,-8     ad-hoc x,z[,yaw,pitch]
 //   npm run verify -- --dist           test the production build in dist/ instead of the dev server
 //   options: --out=<dir> (default .verify)  --json  CHROME_PATH=<binary>
 import { spawn } from 'node:child_process';
@@ -15,12 +15,17 @@ import { createServer, preview } from 'vite';
 
 const SCENES = {
   title: { query: '' },
-  spawn: { x: -40, z: 10460, yaw: 0, pitch: -4, play: true },
-  tower: { x: 45, z: 9775, yaw: 325, pitch: 4 },
-  canyon: { x: -263, z: 5200, yaw: 20, pitch: -8 },
-  highlands: { x: 300, z: 1500, yaw: 0, pitch: -6 },
-  arbiter: { x: 600, z: -4600, yaw: 7, pitch: 14 },
-  sanctum: { x: 30, z: -9330, yaw: 10, pitch: 8 },
+  spawn: { x: -40, z: 7500, yaw: 0, pitch: -4, play: true },
+  tower: { x: 80, z: 6925, yaw: 324, pitch: 4 },
+  shelves: { x: 300, z: 6500, yaw: 0, pitch: -4 },
+  canyon: { x: 120, z: 3870, yaw: 0, pitch: -8 },
+  spires: { x: 190, z: 1400, yaw: 0, pitch: 12 },
+  arches: { x: 180, z: -1480, yaw: 0, pitch: 12 },
+  dunes: { x: 180, z: -3850, yaw: 0, pitch: 4 },
+  crater: { x: 0, z: -6250, yaw: 0, pitch: -4 },
+  highlands: { x: 300, z: -1500, yaw: 0, pitch: -6 },
+  arbiter: { x: 600, z: -2600, yaw: 7, pitch: 14 },
+  sanctum: { x: 30, z: -7330, yaw: 10, pitch: 8 },
   survey: { query: '' },
 };
 // Vertices with no counterpart within 0.5m, in percent. Float32 vs float64 rounding flips the odd voxel (up to

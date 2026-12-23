@@ -97,11 +97,11 @@ let runTime = 0;
 let lastAutoSavePos = new THREE.Vector3(0, 0, 9999);
 let saveToastTimer = null;
 
-const SAVE_KEY = 'outkarst_save_v4';
+const SAVE_KEY = 'outkarst_save_v5';
 
 // Optional debug spawn via URL params:
-//   ?x=-249.9&y=616.4&z=9703.3&yaw=355&pitch=-16
-//   ?pos=-249.9,616.4,9703.3  (or ?pos=-249.9,9703.3 to auto-place on surface)
+//   ?x=120&z=3870&yaw=0&pitch=-8
+//   ?pos=x,y,z  (without y: placed on the surface)
 //   &autostart=1 to skip the title screen immediately
 function parseDebugSpawnParams() {
   const qs = new URLSearchParams(window.location.search);
@@ -379,9 +379,9 @@ window.addEventListener('mousedown', (e) => {
   }
   if (e.button === 0) {
     if (!tryDisableTower()) {
-      if (player.fireGrapple()) {
-        audio.playGrappleFire();
-      }
+      const hook = player.fireGrapple();
+      if (hook) audio.playGrappleFire();
+      if (hook && hook !== 'holds') audio.playHookSlip();
     }
   }
 });
@@ -542,6 +542,7 @@ function updateHUD() {
   staminaFill.style.opacity = player.staminaExhausted ? '0.35' : '0.85';
   if (crosshairEl) {
     crosshairEl.classList.toggle('in-range', player.grappleInRange && !player.isGrappling);
+    crosshairEl.classList.toggle('soft', player.grappleSoft);
     crosshairEl.classList.toggle('grappling', player.isGrappling);
   }
 
@@ -574,17 +575,19 @@ function updateHUD() {
 // =========================================================
 // MAIN LOOP
 // =========================================================
-const clock = new THREE.Clock();
+let lastFrameTime = 0;
 let elapsed = 0;
 let minimapAccum = 0;
 // Frame timings, recorded only with ?debug=1 (read through window.__outkarst.frameStats)
 const DEBUG_HANDLE = new URLSearchParams(window.location.search).get('debug') === '1';
 const perf = { cpuMs: [], frameMs: [], lastStart: 0 };
 
-function animate() {
+function animate(frameTime = performance.now()) {
   requestAnimationFrame(animate);
   const frameStart = DEBUG_HANDLE ? performance.now() : 0;
-  const dt = Math.min(clock.getDelta(), 0.05);
+  // Time between displayed frames, not between runs of this function: those vary by several ms, which shakes the view near walls
+  const dt = lastFrameTime ? Math.max(0, Math.min((frameTime - lastFrameTime) / 1000, 0.05)) : 0;
+  lastFrameTime = frameTime;
   elapsed += dt;
 
   world.update(dt, elapsed, player.position);
@@ -606,7 +609,7 @@ function animate() {
       onLaserHitPlayer: () => triggerCaught('STRUCK BY SENTINEL LASER'),
     });
 
-    // Check Speed Surge buff pickups (> 10 km from the Arbiter)
+    // Check Speed Surge buff pickups (beyond the Arbiter's reach)
     for (let i = 0; i < world.speedBuffs.length; i++) {
       const b = world.speedBuffs[i];
       if (b.cooldown > 0) continue;
@@ -654,14 +657,14 @@ function animate() {
     watcher.update(dt * 0.5, elapsed, player, {});
     audio.update(dt, watcher, false);
 
-    // Subtle slow cinematic camera pan on the Title screen looking across the 20km continent toward the Arbiter
+    // Subtle slow cinematic camera pan on the Title screen looking across the continent toward the Arbiter
     if (gameState === 'TITLE') {
       camera.position.set(
         player.position.x + Math.sin(elapsed * 0.08) * 18,
         player.position.y + 8.5,
         player.position.z + 8
       );
-      camera.lookAt(0, 1150, -9500);
+      camera.lookAt(SANCTUM_POS.x, 1150, SANCTUM_POS.z);
     }
   }
 
@@ -702,11 +705,11 @@ async function bootGame() {
     return;
   }
 
-  setLoadingProgress(28, 'COMPILING 4-RING GPU CLIPMAP PIPELINES...');
+  setLoadingProgress(28, 'COMPILING 5-RING GPU CLIPMAP PIPELINES...');
   await nextFrame();
   world = buildVolumetricWorld(scene, renderer);
 
-  setLoadingProgress(52, 'DISPATCHING 17.6 KM 3D TERRAIN ON GPU...');
+  setLoadingProgress(52, 'DISPATCHING 17.8 KM 3D TERRAIN ON GPU...');
   await nextFrame();
   const bootX = DEBUG_SPAWN ? DEBUG_SPAWN.x : SPAWN_POS.x;
   const bootZ = DEBUG_SPAWN ? DEBUG_SPAWN.z : SPAWN_POS.z;
@@ -721,7 +724,7 @@ async function bootGame() {
   laserTowers = new LaserTowerManager(scene, world);
   player = new Player(camera, world, scene, DEBUG_SPAWN);
 
-  setLoadingProgress(92, 'BAKING 20 KM SHADOW TOPOGRAPHY...');
+  setLoadingProgress(92, 'BAKING 15 KM SHADOW TOPOGRAPHY...');
   await nextFrame();
   minimap = new ShadowMinimap(
     document.getElementById('minimap-canvas'),
@@ -767,7 +770,6 @@ async function bootGame() {
   } else {
     showOnlyOverlay(overlayTitle);
   }
-  clock.start();
   animate();
 
   if (DEBUG_HANDLE) {

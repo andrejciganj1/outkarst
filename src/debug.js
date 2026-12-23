@@ -119,7 +119,7 @@ async function survey(world, from, to, seed) {
   const places = [];
   try {
     for (let i = from; i < to; i++) {
-      const [x, z] = PAST_MISMATCHES[i] ?? [(random(2 * i) - 0.5) * 11600, -10000 + random(2 * i + 1) * 20400];
+      const [x, z] = PAST_MISMATCHES[i] ?? [(random(2 * i) - 0.5) * 11600, -8000 + random(2 * i + 1) * 15700];
       const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
       world.gpuTerrain.update(x, z);
       const [{ positions }] = buildCollisionChunks(cx, cz);

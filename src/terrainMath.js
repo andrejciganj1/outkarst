@@ -1,11 +1,10 @@
 // Pure-JS 3D Volumetric Terrain Field & Naive Surface Nets Mesher (zero Three.js imports -> runs in Web Workers!)
 
 export const WORLD_HALF_X = 6800;
-export const WORLD_HALF_Z = 11200;
 export const SPAWN_X = -40;
-export const SPAWN_Z = 10460;
+export const SPAWN_Z = 7500;
 export const SANCTUM_X = 0;
-export const SANCTUM_Z = -9500; // 20.0 km expedition!
+export const SANCTUM_Z = -7500; // 15 km from the start
 export const SANCTUM_WIN_RADIUS = 34;
 
 // CPU LOD0 Collision Proxy Grid (matches GPU Ring 0 5m isotropic voxels!)
@@ -14,38 +13,16 @@ export const CELLS_Y = 44;
 export const VOXEL_SIZE = 5.0;
 export const CHUNK_WORLD_SIZE = CELLS_XZ * VOXEL_SIZE; // 110m
 
-// Tuned 4-layer 3D volumetric parameters — single source of truth shared by CPU (terrainMath.js) & GPU (gpuTerrain.js)!
+// Shared by CPU (terrainMath.js) and GPU (gpuTerrain.js)
 export const TERRAIN_CFG = {
   SEED: 42,
   LOCAL_Y_MIN: -165.0,
   LOCAL_Y_SPAN: 615.0,
-  WORMHOLES: 0.36,
-  STRATA: 0.22,
-  GYROID: 0.92,
-  CAVE_SCALE: 1.60,
-  TERRACE: 0.45,
-  OPEN_BASINS: 0.65,
-  HIGH_BRIDGES: 0.80,
-  MID_RELIEF: 1.50,   // Layer 2A: Mid-scale massif peaks (top)
-  KARST_DEPTH: 1.40,  // Layer 2B: Variable karst carving depth (floor)
-  RUGGED_VAR: 1.50,   // Layer 2C: Large-scale smooth <-> rugged zones
-  VERT_MULT: 1.20,    // Verticality multiplier
   FLOOR_CUTOFF: 12.0, // Below karstFloor - this: always rock (both CPU & GPU skip the density evaluation)
-  CEIL_CUTOFF: 14.0,  // Above localCeiling + this: always air
+  CEIL_CUTOFF: 14.0,  // Above top + this: always air
 };
 
 const SEED = TERRAIN_CFG.SEED;
-const CFG_WORMHOLES = TERRAIN_CFG.WORMHOLES;
-const CFG_STRATA = TERRAIN_CFG.STRATA;
-const CFG_GYROID = TERRAIN_CFG.GYROID;
-const CFG_CAVE_SCALE = TERRAIN_CFG.CAVE_SCALE;
-const CFG_TERRACE = TERRAIN_CFG.TERRACE;
-const CFG_OPEN_BASINS = TERRAIN_CFG.OPEN_BASINS;
-const CFG_HIGH_BRIDGES = TERRAIN_CFG.HIGH_BRIDGES;
-const CFG_MID_RELIEF = TERRAIN_CFG.MID_RELIEF;
-const CFG_KARST_DEPTH = TERRAIN_CFG.KARST_DEPTH;
-const CFG_RUGGED_VAR = TERRAIN_CFG.RUGGED_VAR;
-const CFG_VERT_MULT = TERRAIN_CFG.VERT_MULT;
 
 // 100% bit-exact 32-bit integer hash (identical between CPU JS and GPU WGSL f32!)
 function hashU32(h) {
@@ -131,14 +108,6 @@ function fbm3(x, y, z, seed, octaves = 2) {
   return val;
 }
 
-function gyroid(x, y, z) {
-  return (
-    Math.sin(x) * Math.cos(y) +
-    Math.sin(y) * Math.cos(z) +
-    Math.sin(z) * Math.cos(x)
-  );
-}
-
 function smoothstep(e0, e1, x) {
   const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
   return t * t * (3 - 2 * t);
@@ -163,198 +132,580 @@ export function getMacroElevation(x, z) {
   return Math.max(10, macro);
 }
 
-// Rock colour regions along Z (colour only, no effect on shape). Borders wander and fade instead of being straight
-// lines. Shared with shadeColor in gpuTerrain.js.
-export const REGIONS = { WARM_MIN: 1500, WARM_MAX: 6800, ASH_MAX: -4000, FADE: 520, WANDER: 1500 };
+// Regions along Z. Borders wander and fade instead of being straight lines. warm: canyons
+// (canyonColumn), spires: spireColumn, arches: archColumn, dunes: duneColumn,
+// crater: craterColumn, shelves: shelfColumn. The weights add up to 1. Shared with gpuTerrain.js.
+export const REGIONS = { WARM_MIN: 2000, WARM_MAX: 5000, SPIRES_MIN: -500, ARCHES_MIN: -3000, DUNES_MIN: -5500, FADE: 380, WANDER: 1500, CRATER_REACH: 1700 };
 
 export function regionTint(x, z) {
-  const { WARM_MIN, WARM_MAX, ASH_MAX, FADE, WANDER } = REGIONS;
+  const { WARM_MIN, WARM_MAX, SPIRES_MIN, ARCHES_MIN, DUNES_MIN, FADE, WANDER } = REGIONS;
   const zw = z + fbm2(x * 0.0011 + 21.3, z * 0.0011 - 6.1, 3) * WANDER;
+  // The crater is round, so near the Sanctum the wandering border gives way to it
+  const crater = 1 - smoothstep(REGIONS.CRATER_REACH, REGIONS.CRATER_REACH + 400, Math.hypot(x - SANCTUM_X, z - SANCTUM_Z));
+  const pastDunes = smoothstep(DUNES_MIN - FADE, DUNES_MIN + FADE, zw) * (1 - crater);
   return {
+    shelves: smoothstep(WARM_MAX - FADE, WARM_MAX + FADE, zw),
+    spires: smoothstep(SPIRES_MIN - FADE, SPIRES_MIN + FADE, zw) * (1 - smoothstep(WARM_MIN - FADE, WARM_MIN + FADE, zw)),
     warm: smoothstep(WARM_MIN - FADE, WARM_MIN + FADE, zw) * (1 - smoothstep(WARM_MAX - FADE, WARM_MAX + FADE, zw)),
-    ash: 1 - smoothstep(ASH_MAX - FADE, ASH_MAX + FADE, zw),
+    arches: smoothstep(ARCHES_MIN - FADE, ARCHES_MIN + FADE, zw) * (1 - smoothstep(SPIRES_MIN - FADE, SPIRES_MIN + FADE, zw)),
+    dunes: pastDunes * (1 - smoothstep(ARCHES_MIN - FADE, ARCHES_MIN + FADE, zw)),
+    crater: 1 - pastDunes,
   };
 }
 
-export function getVerticalityFactor(x, z) {
-  const rSanctum = Math.hypot(x - SANCTUM_X, z - SANCTUM_Z);
-  const t = smoothstep(550, 8800, rSanctum);
-  return 0.24 + t * 1.08;
+// Where the hook finds no hold. Canyon rock crumbles, so canyons are climbed; the blended borders still hold, as some
+// have pits. Sand gives way, the rocks standing in it do not.
+export function softGround(x, y, z) {
+  const { warm, dunes } = regionTint(x, z);
+  if (warm > 0.55) return 'rock';
+  return dunes > 0.55 && y - getMacroElevation(x, z) < duneColumn(x, z).sand + DUNES.SAND_DEPTH ? 'sand' : null;
 }
 
-// Layer 2A: Mid-Scale Massif / Peak Envelope (~350m-1.4km scale)
-function getMidScaleCeiling(x, z, proximityCalm) {
-  const ridge1 = 1.0 - Math.abs(fbm2(x * 0.00085 + 7.1, z * 0.00085 - 4.3, 3));
-  const massif = Math.pow(Math.max(0, Math.min(1, ridge1)), 1.85);
-  const crag = Math.pow(Math.max(0, Math.min(1, fbm2(x * 0.0021 - 2.4, z * 0.0021 + 8.9, 2) * 0.5 + 0.5)), 1.45);
-  const pocket = smoothstep(-0.45, 0.55, fbm2(x * 0.00055 - 11.2, z * 0.00055 + 3.7, 2));
+// The canyon region: a plateau cut by winding canyons whose walls step back in ledges, so that every wall can be
+// climbed one stamina bar at a time. One far deeper canyon (the Rift) crosses the whole route. Lengths in metres,
+// heights relative to macroY. Mirrored by canyonColumn/canyonDensity in gpuTerrain.js.
+export const CANYON = {
+  RIM: 190, DEPTH_MIN: 34, DEPTH_VAR: 200,
+  LEDGE_HEIGHT: 23,       // Must stay below CLIMB_RANGE (30) in climbing.js
+  RIFT_Z: 3500, RIFT_WANDER: 900, RIFT_HALF: 30, RIFT_FLOOR: -140, RIFT_FADE_FROM: 2300, RIFT_FADE_TO: 3300,
+  RIFT_BRIDGE_X: 120, RIFT_BRIDGE_HALF: 13,
+};
 
-  const diverseCeiling = 55.0 + (massif * 235.0 + crag * 125.0) * (0.35 + 0.65 * pocket);
-  const blended = 210.0 + (diverseCeiling - 210.0) * CFG_MID_RELIEF;
-  const tapered = 95.0 + (blended - 95.0) * (0.25 + 0.75 * proximityCalm);
-  return Math.max(48.0, Math.min(435.0, tapered));
+// Approximate distance to the winding lines where the noise is zero
+const canyonNoise = (x, z) => fbm2(x * 0.0021 + 41.7, z * 0.0012 - 23.9, 2);
+const slotNoise = (x, z) => fbm2(x * 0.0016 + 8.8, z * 0.0027 + 71.3, 2);
+const crossingNoise = (x, z) => fbm2(x * 0.0006 - 7.7, z * 0.0016 + 52.1, 2);
+function lineDistance(noise, x, z) {
+  const n = noise(x, z);
+  const slope = Math.hypot(noise(x + 12, z) - n, noise(x, z + 12) - n) / 12;
+  return Math.min(500, Math.abs(n) / Math.max(0.00025, slope));
 }
 
-// Layer 2B: Karst Depth Surface (~350m-1.3km scale — shallow shelves vs plunging -155m karst chasms!)
-function getKarstFloor(x, z, localCeiling, proximityCalm) {
-  const broad = smoothstep(-0.38, 0.48, fbm2(x * 0.00072 + 15.3, z * 0.00072 - 8.2, 3));
-  const chasm = Math.pow(Math.max(0, Math.min(1, fbm2(x * 0.0020 - 9.1, z * 0.0020 + 6.4, 2) * 0.5 + 0.5)), 1.65);
-  const deepMask = Math.max(0, Math.min(1, broad * 0.65 + chasm * 0.55));
-
-  const shallowFloor = Math.max(12.0, localCeiling - 42.0);
-  const deepFloor = -155.0 * proximityCalm;
-  const variedFloor = shallowFloor + (deepFloor - shallowFloor) * deepMask;
-  const raw = 8.0 + (variedFloor - 8.0) * CFG_KARST_DEPTH;
-  return Math.max(-155.0, Math.min(localCeiling - 36.0, raw));
+function canyonColumn(x, z) {
+  const base = CANYON.RIM + fbm2(x * 0.0016 - 3.1, z * 0.0016 + 9.4, 2) * 24;
+  const mesaNoise = fbm2(x * 0.0042 + 5.5, z * 0.0042 - 1.9, 2);
+  const mesa = smoothstep(0.12, 0.17, mesaNoise) + smoothstep(0.27, 0.32, mesaNoise);
+  const depth = CANYON.DEPTH_MIN + CANYON.DEPTH_VAR * smoothstep(-0.36, 0.02, fbm2(x * 0.0011 + 17.3, z * 0.0011 + 6.2, 2));
+  const width = fbm2(x * 0.0024 - 12.4, z * 0.0024 + 31.8, 2);
+  const riftZ = CANYON.RIFT_Z + fbm2(x * 0.0005 + 12.2, 3.3, 2) * CANYON.RIFT_WANDER;
+  const riftFade = 1 - smoothstep(CANYON.RIFT_FADE_FROM, CANYON.RIFT_FADE_TO, Math.abs(x));
+  const gate = smoothstep(0.42, 0.55, noise2D(x * 0.0021 + 3.4, z * 0.0021 - 8.6));
+  const slotDepth = 56 * smoothstep(0.38, 0.58, noise2D(x * 0.0019 - 5.7, z * 0.0019 + 44.1));
+  return {
+    base,
+    slot: lineDistance(slotNoise, x, z),
+    slotFloor: base - slotDepth,
+    rim: base + mesa * 28,
+    floor: base - depth,
+    line: lineDistance(canyonNoise, x, z),
+    half: 17 + width * 14,
+    // Sheer walls, with stepped stretches wide enough to rest on as the ways out
+    ledge: 3.5 + 6.5 * smoothstep(-0.12, 0.1, fbm2(x * 0.0055 + 61.2, z * 0.0055 - 14.7, 2)),
+    bridge: lineDistance(crossingNoise, x, z) + (1 - gate) * 80,
+    rift: Math.abs(z - riftZ),
+    riftFloor: CANYON.RIFT_FLOOR + (base + 40 - CANYON.RIFT_FLOOR) * (1 - riftFade),
+  };
 }
 
-// Layer 2C: Large-Scale Smooth <-> Rugged Biome Modulation (~1.2km-3.5km scale)
-function getRuggedness(x, z) {
-  const macroReg = fbm2(x * 0.00042 - 6.7, z * 0.00042 + 12.4, 2);
-  const subReg = fbm2(x * 0.00095 + 3.8, z * 0.00095 - 7.1, 2);
-  const raw = smoothstep(-0.55, 0.55, macroReg * 0.72 + subReg * 0.28);
-  const varied = 0.14 + (1.30 - 0.14) * raw;
-  return Math.max(0.08, 1.0 + (varied - 1.0) * CFG_RUGGED_VAR);
+// How far a wall has stepped back at a given height
+function ledgeSetback(y) {
+  const q = (y + 400) / CANYON.LEDGE_HEIGHT;
+  const level = Math.floor(q);
+  return level + smoothstep(0.85, 1, q - level);
+}
+
+function canyonDensity(x, y, z, c, strataPhase) {
+  // Mostly upright, so that walls get buttresses and gullies instead of lumps
+  const rough = noise3D(x * 0.03, y * 0.006, z * 0.03, SEED + 1201) * 9 + noise3D(x * 0.06, y * 0.05, z * 0.06, SEED + 1303) * 2.4;
+  const level = ledgeSetback(y + strataPhase * 5);
+
+  let d = (c.rim - y) * 0.07;
+
+  const wall = c.line + rough - c.half - c.ledge * (level - ledgeSetback(c.floor + strataPhase * 5));
+  const scree = c.floor + Math.max(0, c.line - c.half * 0.35) * 0.45 + rough * 0.35;
+  d = Math.min(d, Math.max(wall * 0.06, (scree - y) * 0.07));
+
+  // Slots: narrow side passages, shallow enough to climb out of anywhere
+  const slotWall = c.slot + rough * 0.5 - 8 - c.ledge * 0.6 * (level - ledgeSetback(c.slotFloor + strataPhase * 5));
+  d = Math.min(d, Math.max(slotWall * 0.06, (c.slotFloor + rough * 0.3 - y) * 0.07));
+
+  const riftWall = c.rift + rough * 1.6 - CANYON.RIFT_HALF - c.ledge * (level - ledgeSetback(CANYON.RIFT_FLOOR + strataPhase * 5));
+  const riftScree = c.riftFloor + Math.max(0, c.rift - 10) * 0.3 + rough * 0.6;
+  d = Math.min(d, Math.max(riftWall * 0.06, (riftScree - y) * 0.07));
+
+  // Natural bridges: a flat deck, thicker towards its ends
+  const deck = Math.min(c.base + 1 - y, 11 + rough * 0.4 - c.bridge, y - (c.base - 17 - Math.max(0, c.line - 12) * 0.5));
+  const riftDeck = Math.min(
+    c.base + 1 - y,
+    CANYON.RIFT_BRIDGE_HALF + rough * 0.5 - Math.abs(x - CANYON.RIFT_BRIDGE_X),
+    y - (c.base - 30 - Math.max(0, c.rift - 20) * 0.6)
+  );
+  d = Math.max(d, deck * 0.07, riftDeck * 0.07);
+  return Math.max(-1.8, Math.min(2.5, d));
+}
+
+// The spires region: free-standing pillars on a low floor, one per grid cell, plus one giant. Shelves ring them every
+// SHELF metres, widening upwards from each shelf to the next, so that a climber can rest without the pillar getting
+// thinner. Mirrored by spireColumn/spireDensity in gpuTerrain.js.
+export const SPIRES = {
+  CELL: 100, // Close enough that the hook (60m) links most pillars to a neighbour
+  FLOOR: -95, TOP_MIN: 30, TOP_VAR: 300,
+  SHELF: 15, // Leaning out costs extra, so well below CLIMB_RANGE (30)
+  GIANT_X: 180, GIANT_Z: 800, GIANT_RADIUS: 38, GIANT_TOP: 420,
+  GIANT_SHELF: 9, // Deep enough to stand on everywhere on the 5m grid; the small pillars have 1.5 or 5.5
+  GIANT_STEP: 20, GIANT_TAPER: 0.2,
+  GIANT_SKIRT: 95, // How much wider it is at the foot
+  GIANT_CLEAR: 250,
+};
+
+function spireColumn(x, z) {
+  const giant = {
+    dist: Math.hypot(x - SPIRES.GIANT_X, z - SPIRES.GIANT_Z), radius: SPIRES.GIANT_RADIUS, top: SPIRES.GIANT_TOP, shelf: SPIRES.GIANT_SHELF,
+  };
+  // The two pillars whose sides are nearest
+  let a = giant, b = giant;
+  const gap = (p) => p.dist - p.radius - (p.shelf > 6 ? SPIRES.GIANT_SKIRT : 0);
+  const cx = Math.floor(x / SPIRES.CELL), cz = Math.floor(z / SPIRES.CELL);
+  for (let iz = cz - 1; iz <= cz + 1; iz++) {
+    for (let ix = cx - 1; ix <= cx + 1; ix++) {
+      if (hash2(ix + 4001, iz) > noise2D(ix * 0.31 + 5.2, iz * 0.31 - 2.7) * 1.6) continue; // Clusters and clearings
+      const px = (ix + 0.5 + (hash2(ix + 1013, iz) - 0.5) * 0.7) * SPIRES.CELL;
+      const pz = (iz + 0.5 + (hash2(ix, iz + 1013) - 0.5) * 0.7) * SPIRES.CELL;
+      if (Math.hypot(px - SPIRES.GIANT_X, pz - SPIRES.GIANT_Z) < SPIRES.GIANT_CLEAR) continue; // The giant stands alone
+      const size = hash2(ix + 2017, iz);
+      // Neighbours are of similar height, so that one can hook from top to top
+      const tall = Math.max(0, Math.min(1, noise2D(ix * 0.23 - 9.1, iz * 0.23 + 4.4) * 0.9 + 0.5));
+      const p = {
+        dist: Math.hypot(x - px, z - pz),
+        radius: 17 + 27 * size * size,
+        top: SPIRES.TOP_MIN + SPIRES.TOP_VAR * (hash2(ix, iz + 2017) * 0.4 + tall * 0.6) * (0.6 + 0.4 * size),
+        shelf: hash2(ix + 3019, iz) > 0.35 ? 5.5 : 1.5,
+      };
+      if (gap(p) < gap(a)) { b = a; a = p; } else if (gap(p) < gap(b)) b = p;
+    }
+  }
+  const mound = smoothstep(0.12, 0.3, fbm2(x * 0.017 + 7.3, z * 0.017 - 3.9, 2)) * 11;
+  const scree = Math.max(0, 34 - Math.max(0, gap(a))) * 0.55;
+  const floor = SPIRES.FLOOR + fbm2(x * 0.0024 + 14.6, z * 0.0024 + 2.2, 3) * 60;
+  return { a, b, bedrock: floor - 12, floor: floor + mound + scree, top: Math.max(floor + 40, gap(a) < 45 ? Math.max(a.top, b.top) : 0) };
+}
+
+function pillarDensity(y, p, rough) {
+  const below = p.top - y;
+  const isGiant = p.shelf > 6;
+  const q = (below + rough * 0.2) / (isGiant ? SPIRES.GIANT_STEP : SPIRES.SHELF);
+  const f = q - Math.floor(q);
+  const lean = f < 0.84 ? 1 - f / 0.84 : (f - 0.84) / 0.16;
+  const taper = isGiant ? SPIRES.GIANT_TAPER : p.shelf < 2 ? 0.1 : 0.07;
+  return Math.min((p.radius * (1 - 0.35 * Math.exp(-Math.max(0, below) / 14)) + below * taper + p.shelf * lean + rough - p.dist) * 0.06, below * 0.07);
+}
+
+function spireDensity(x, y, z, c) {
+  const rough = noise3D(x * 0.024, y * 0.008, z * 0.024, SEED + 1409) * 14 + noise3D(x * 0.07, y * 0.06, z * 0.07, SEED + 1511) * 2;
+  const d = Math.max((c.floor + rough * 0.25 - y) * 0.07, pillarDensity(y, c.a, rough), pillarDensity(y, c.b, rough));
+  return Math.max(-1.8, Math.min(2.5, d));
+}
+
+// The arches region: long parallel fins of rock across the route, pierced by arched openings, with vaulted halls
+// between some of them. One giant arch stands in a clearing. Mirrored by archColumn/archDensity in gpuTerrain.js.
+export const ARCHES = {
+  PITCH: 118,     // Between fins
+  OPENING: 150,   // Between openings along a fin
+  FLOOR: -95, SHELF: 20,
+  ROOF: 92,       // Underside of the halls, above the floor
+  GIANT_X: 180, GIANT_Z: -1750, GIANT_HALF: 135, GIANT_HEIGHT: 225, GIANT_CLEAR: 210,
+  TOWERS: [[-420, -1200], [1140, -1450], [-940, -2327], [-180, -2653]], // Open ground for t17, t18, t20 and t21 (towers.js)
+  TOWER_CLEAR: 35,
+};
+
+function archColumn(x, z) {
+  // Along (v) and across (u) the fins, which run at a slant and wind a little
+  const u = x * 0.34 + z * 0.94 + fbm2(x * 0.0017 + 3.9, z * 0.0017 + 27.1, 2) * 130;
+  const v = x * 0.94 - z * 0.34;
+  const fin = Math.floor(u / ARCHES.PITCH);
+  const dist = Math.abs(u / ARCHES.PITCH - fin - 0.5) * ARCHES.PITCH;
+  const gx = x - ARCHES.GIANT_X, gz = z - ARCHES.GIANT_Z;
+  const fromGiant = Math.hypot(gx, gz);
+  let clear = smoothstep(ARCHES.GIANT_CLEAR, ARCHES.GIANT_CLEAR + 90, fromGiant); // 0 where there are no fins
+  for (const [tx, tz] of ARCHES.TOWERS) {
+    clear = Math.min(clear, smoothstep(ARCHES.TOWER_CLEAR, ARCHES.TOWER_CLEAR + 50, Math.hypot(x - tx, z - tz)));
+  }
+
+  const floor = ARCHES.FLOOR + fbm2(x * 0.0022 - 8.4, z * 0.0022 + 33.7, 3) * 50;
+  const mound = smoothstep(0.1, 0.3, fbm2(x * 0.016 - 4.1, z * 0.016 + 12.6, 2)) * 12 * clear;
+
+  const tall = noise2D(v * 0.0042 + fin * 7.31, fin * 3.17 + 0.5);
+  let top = floor + 45 + 210 * smoothstep(-0.5, 0.75, tall);
+  const half = 15 + noise2D(v * 0.011 + 40.7, fin * 5.3 + 0.5) * 6 - (1 - clear) * 90;
+
+  // Halls: a roof from fin to fin, with gaps that let light in
+  const hall = Math.min(
+    noise2D(x * 0.0031 + 61.3, z * 0.0031 - 17.9) + 0.02,
+    0.42 - noise2D(x * 0.013 - 22.4, z * 0.013 + 9.6)
+  ) * 90 - (1 - clear) * 200;
+  const roof = floor + ARCHES.ROOF + noise2D(x * 0.002 + 5.5, z * 0.002 + 81.2) * 18;
+  if (hall > -30) top = Math.max(top, roof + 58 * smoothstep(-30, 5, hall));
+
+  const cell = Math.floor(v / ARCHES.OPENING);
+  const size = hash2(cell + 5003, fin);
+  const wide = 24 + 26 * size;
+  const center = (cell + 0.5 + (hash2(cell, fin + 5003) - 0.5) * 0.3) * ARCHES.OPENING;
+  const raised = hash2(cell + 6007, fin) > 0.75 ? 34 : 0; // Some are windows above the ground
+  const height = Math.min(40 + 62 * size, top - 24 - floor - raised);
+  return {
+    floor: floor + mound, bedrock: floor - 12,
+    dist, half, top, hall, roof,
+    across: (v - center) / wide, wide, sill: floor + raised - 4, height,
+    gx, gz, base: floor,
+    highest: Math.max(top, fromGiant < ARCHES.GIANT_CLEAR ? floor + ARCHES.GIANT_HEIGHT + 45 : 0),
+  };
+}
+
+function archDensity(x, y, z, c) {
+  const rough = noise3D(x * 0.026, y * 0.009, z * 0.026, SEED + 1601) * 11 + noise3D(x * 0.07, y * 0.06, z * 0.07, SEED + 1709) * 2;
+  const below = c.top - y;
+  const q = (below + rough * 0.3) / ARCHES.SHELF;
+  const f = q - Math.floor(q);
+  const lean = f < 0.84 ? 1 - f / 0.84 : (f - 0.84) / 0.16;
+  let fin = Math.min(c.half + lean * 5 + Math.max(0, below) * 0.03 + rough * 0.7 - c.dist, below);
+  if (c.height > 12) {
+    const inside = 1 - Math.hypot(c.across, Math.max(0, y - c.sill) / c.height);
+    fin = Math.min(fin, y < c.sill ? 99 : -inside * Math.min(c.wide, c.height) + rough * 0.3);
+  }
+  // Vaulted: highest halfway between two fins
+  const vault = c.roof + 24 * smoothstep(12, 52, c.dist) + rough * 0.4;
+  const roof = Math.min(c.roof + 56 + rough * 0.3 - y, y - vault, c.hall + rough);
+  let d = Math.max((c.floor + rough * 0.25 - y) * 0.07, fin * 0.06, roof * 0.06);
+
+  // The giant: a tapering band of rock along half an ellipse
+  if (Math.abs(c.gz) < 60 && Math.abs(c.gx) < ARCHES.GIANT_HALF + 80) {
+    const ring = Math.hypot(c.gx / ARCHES.GIANT_HALF, (y - c.base) / ARCHES.GIANT_HEIGHT);
+    const high = Math.max(0, Math.min(1, (y - c.base) / ARCHES.GIANT_HEIGHT));
+    const off = Math.abs(ring - 1) * (ARCHES.GIANT_HALF + (ARCHES.GIANT_HEIGHT - ARCHES.GIANT_HALF) * high);
+    d = Math.max(d, Math.min(34 - 14 * high + rough * 0.6 - off, 27 - 8 * high + rough * 0.5 + lean * 3 - Math.abs(c.gz)) * 0.06);
+  }
+  return Math.max(-1.8, Math.min(2.5, d));
+}
+
+// The dunes: long ridges across the route, whose steep sides face away from the Arbiter and hide the player. A few
+// rocks stand in the sand, and one great ring of rock lies half buried. Mirrored in gpuTerrain.js.
+export const DUNES = {
+  LENGTH: 175, HEIGHT: 36,
+  CREST: 0.66,     // Share of the length that rises gently, on the Arbiter's side
+  LEVEL: -70,
+  ROCK_CELL: 360,
+  SAND_DEPTH: 3,   // Ground up to this far above the sand surface counts as sand
+  RING_X: 180, RING_Z: -4150, RING_RADIUS: 150, RING_HALF: 24, RING_LEAN: 0.35,
+  RING_CENTER: 45, // Above LEVEL
+  TOWERS: [[780, -3650], [240, -4600]], // Level sand for t22 and t24 (towers.js)
+};
+
+function duneSand(x, z) {
+  const u = z * 0.97 + x * 0.24 + fbm2(x * 0.0021 - 14.2, z * 0.0021 + 6.6, 2) * 150;
+  const q = u / DUNES.LENGTH;
+  const t = q - Math.floor(q);
+  const rise = t / DUNES.CREST, fall = (1 - t) / (1 - DUNES.CREST);
+  const ridge = t < DUNES.CREST ? rise * rise * (1.6 - 0.6 * rise) : fall * (0.6 + 0.4 * fall);
+  let height = DUNES.HEIGHT * (0.3 + 0.7 * smoothstep(-0.45, 0.35, noise2D(x * 0.0034 + 71.5, z * 0.0034 - 3.8)));
+  for (const [tx, tz] of DUNES.TOWERS) height *= smoothstep(20, 110, Math.hypot(x - tx, z - tz));
+  height *= smoothstep(110, 330, Math.hypot(x - DUNES.RING_X, z - DUNES.RING_Z)); // Low sand, so the ring stands out
+  return DUNES.LEVEL + fbm2(x * 0.0015 + 19.4, z * 0.0015 - 44.3, 2) * 45 + ridge * height;
+}
+
+function duneColumn(x, z) {
+  const cx = Math.floor(x / DUNES.ROCK_CELL), cz = Math.floor(z / DUNES.ROCK_CELL);
+  const size = hash2(cx + 7019, cz);
+  const px = (cx + 0.5 + (hash2(cx + 7103, cz) - 0.5) * 0.4) * DUNES.ROCK_CELL;
+  const pz = (cz + 0.5 + (hash2(cx, cz + 7103) - 0.5) * 0.4) * DUNES.ROCK_CELL;
+  let near = Math.hypot(px - DUNES.RING_X, pz - DUNES.RING_Z) - 200;
+  for (const [tx, tz] of DUNES.TOWERS) near = Math.min(near, Math.hypot(px - tx, pz - tz));
+  const present = hash2(cx, cz + 7019) < 0.5 && near > 130;
+  const rock = {
+    dist: present ? Math.hypot(x - px, z - pz) : 9999,
+    radius: 16 + 34 * size,
+    top: DUNES.LEVEL + 45 + 60 * hash2(cx + 7207, cz),
+    shelf: 5.5,
+  };
+  const drift = Math.max(0, 40 - Math.max(0, rock.dist - rock.radius - 8)) * 0.3; // Sand piled against the rock
+  const sand = duneSand(x, z) + drift;
+  const ringNear = Math.hypot(x - DUNES.RING_X, z - DUNES.RING_Z) < DUNES.RING_RADIUS + 60;
+  return {
+    sand, rock, ringNear, bedrock: sand - 14,
+    top: Math.max(sand, rock.dist < rock.radius + 40 ? rock.top : 0, ringNear ? DUNES.LEVEL + DUNES.RING_RADIUS + 110 : 0),
+  };
+}
+
+function duneDensity(x, y, z, c) {
+  let d = (c.sand - y) * 0.07;
+  if (c.rock.dist > 100 && !c.ringNear) return Math.max(-1.8, Math.min(2.5, d));
+  const rough = noise3D(x * 0.024, y * 0.011, z * 0.024, SEED + 1801) * 12 + noise3D(x * 0.07, y * 0.06, z * 0.07, SEED + 1907) * 2;
+  d = Math.max(d, pillarDensity(y, c.rock, rough));
+  if (c.ringNear) {
+    // Leaning back a little, its centre just above the sand
+    const rx = x - DUNES.RING_X, ry = y - DUNES.LEVEL - DUNES.RING_CENTER, rz = z - DUNES.RING_Z;
+    const up = ry * Math.cos(DUNES.RING_LEAN) - rz * Math.sin(DUNES.RING_LEAN);
+    const off = ry * Math.sin(DUNES.RING_LEAN) + rz * Math.cos(DUNES.RING_LEAN);
+    d = Math.max(d, (DUNES.RING_HALF + rough * 0.5 - Math.hypot(Math.hypot(rx, up) - DUNES.RING_RADIUS, off * 0.8)) * 0.06);
+  }
+  return Math.max(-1.8, Math.min(2.5, d));
+}
+
+// The crater: a broken rim wall around the Sanctum, terraces stepping down inside it, then a flat floor. The Arbiter
+// looks down steeply here, so cover is what stands overhead: table rocks, and the walls of deep winding cracks.
+// Mirrored in gpuTerrain.js.
+export const CRATER = {
+  RIM: 1450, RIM_HALF: 40, RIM_HEIGHT: 150, RIM_VAR: 70,
+  // Ways through the rim: direction from the Sanctum (0 = towards the start) and half the width in metres
+  GAPS: [[21, 45], [-29, 70], [68, 60], [-80, 45], [118, 80], [-131, 60], [172, 50]]
+    .map(([degrees, half]) => [Math.sin(degrees * Math.PI / 180), Math.cos(degrees * Math.PI / 180), half]),
+  BOWL: 110,       // How much deeper than the land around it
+  TERRACE: 22,     // Below CLIMB_RANGE, so there is always a way back up
+  CRACK_DEPTH: 24, CRACK_HALF: 8,
+  TABLE_CELL: 130,
+  COVERS: [[-33, -7187], [185, -7245], [313, -7539]], // Extra table rocks 315m from the Sanctum: the last cover. Hooking from here wins about 1 in 4, from 300m half, from 330m almost never
+  COVER_CAP: 27, COVER_TALL: 36,
+  TOWERS: [[620, -5830], [-430, -6560]], // Free of tables and cracks for t26 and t27 (towers.js)
+};
+
+const crackNoise = (x, z) => fbm2(x * 0.0034 + 27.4, z * 0.0034 + 88.2, 2);
+
+// Distance from the Sanctum, distance outside the rim, and the ground relative to macroY
+function craterGround(x, z, macroY) {
+  const r = Math.max(1, Math.hypot(x - SANCTUM_X, z - SANCTUM_Z));
+  const a = (x - SANCTUM_X) / r, b = (z - SANCTUM_Z) / r;
+  const out = r - CRATER.RIM - noise2D(a * 2.1 + 3.3, b * 2.1 - 7.7) * 130;
+  const plain = 8 + CRATER.BOWL * smoothstep(240, 1300, r) - (CRATER.BOWL + 55) * smoothstep(0, 420, out)
+    + fbm2(x * 0.004 + 33.1, z * 0.004 - 12.8, 2) * 22 * smoothstep(260, 520, r);
+  const q = (macroY + plain) / CRATER.TERRACE;
+  const level = Math.floor(q);
+  const step = (level + smoothstep(0.86, 1, q - level)) * CRATER.TERRACE - macroY;
+  const terraced = smoothstep(250, 360, r) * (1 - smoothstep(-20, 120, out));
+  return { r, a, b, out, ground: plain + (step - plain) * terraced };
+}
+
+function craterColumn(x, z, macroY) {
+  const { r, a, b, out, ground } = craterGround(x, z, macroY);
+  let clear = 1;
+  for (const [tx, tz] of CRATER.TOWERS) clear = Math.min(clear, smoothstep(30, 70, Math.hypot(x - tx, z - tz)));
+
+  let gap = 0;
+  for (const [ga, gb, half] of CRATER.GAPS) gap = Math.max(gap, 1 - smoothstep(half, half + 60, Math.hypot(a - ga, b - gb) * CRATER.RIM));
+  const rim = {
+    dist: Math.abs(out),
+    radius: CRATER.RIM_HALF + noise2D(a * 14 - 6.1, b * 14 + 9.9) * 9 - gap * 110,
+    top: CRATER.BOWL + CRATER.RIM_HEIGHT + CRATER.RIM_VAR * noise2D(a * 9 + 41.2, b * 9 - 5.3),
+    shelf: 5.5,
+  };
+
+  const depth = CRATER.CRACK_DEPTH * smoothstep(300, 420, r) * (1 - smoothstep(-190, -110, out)) * clear;
+  const crack = depth > 0.5 ? lineDistance(crackNoise, x, z) : 500;
+
+  // Table rocks, one per grid cell at most
+  const cx = Math.floor(x / CRATER.TABLE_CELL), cz = Math.floor(z / CRATER.TABLE_CELL);
+  const px = (cx + 0.5 + (hash2(cx + 8101, cz) - 0.5) * 0.3) * CRATER.TABLE_CELL;
+  const pz = (cz + 0.5 + (hash2(cx, cz + 8101) - 0.5) * 0.3) * CRATER.TABLE_CELL;
+  const size = hash2(cx + 8209, cz);
+  let table = 9999, tableGround = 0;
+  if (hash2(cx, cz + 8209) < 0.7 && Math.hypot(x - px, z - pz) < 60) {
+    const tableMacro = getMacroElevation(px, pz);
+    const at = craterGround(px, pz, tableMacro);
+    let free = Math.abs(at.out) > 85 && at.r > 330;
+    for (const [tx, tz] of CRATER.TOWERS) free &&= Math.hypot(px - tx, pz - tz) > 75;
+    if (free) {
+      table = Math.hypot(x - px, z - pz);
+      tableGround = at.ground + tableMacro - macroY;
+    }
+  }
+  let cap = 19 + 17 * size, tall = 26 + 24 * hash2(cx, cz + 8311);
+  for (const [tx, tz] of CRATER.COVERS) {
+    const dist = Math.hypot(x - tx, z - tz);
+    if (dist >= 60 || dist >= table) continue;
+    const coverMacro = getMacroElevation(tx, tz);
+    table = dist;
+    tableGround = craterGround(tx, tz, coverMacro).ground + coverMacro - macroY;
+    cap = CRATER.COVER_CAP;
+    tall = CRATER.COVER_TALL;
+  }
+  return {
+    ground, depth, crack, rim, table, tableGround, cap, tall,
+    bedrock: ground - depth - 12,
+    top: Math.max(ground, rim.dist < 70 ? rim.top : 0, table < 60 ? tableGround + 60 : 0),
+  };
+}
+
+function craterDensity(x, y, z, c) {
+  const rough = noise3D(x * 0.025, y * 0.012, z * 0.025, SEED + 2003) * 11 + noise3D(x * 0.07, y * 0.06, z * 0.07, SEED + 2111) * 2;
+  let d = (c.ground + rough * 0.12 - y) * 0.07;
+  d = Math.min(d, Math.max((c.crack + rough * 0.4 - CRATER.CRACK_HALF) * 0.06, (c.ground - c.depth + rough * 0.12 - y) * 0.07));
+  if (c.rim.dist < 80) d = Math.max(d, pillarDensity(y, c.rim, rough));
+  if (c.table < 60) {
+    const up = y - c.tableGround;
+    const stem = Math.min(11 + rough * 0.25 + Math.max(0, 8 - up) * 0.5 - c.table, c.tall - 8 - up);
+    const cap = Math.min(c.cap + rough * 0.6 - c.table, c.tall + rough * 0.2 - up, up - c.tall + 25 - c.table * 0.24);
+    d = Math.max(d, stem * 0.06, cap * 0.07);
+  }
+  return Math.max(-1.8, Math.min(2.5, d));
+}
+
+// The shelves, where the game starts: level steps of rock with short walls, undercut in places and sloping down in
+// others, so there is always a dry corner to hide in and an easy way on. Stacks of loose slabs stand on them, and one
+// great slab leans over the first valley. Mirrored in gpuTerrain.js.
+export const SHELVES = {
+  LEVEL: 150, HILLS: 150,
+  START_RISE: 40,    // The start lies on a rise, looking out over the valley
+  STEP: 20,          // Below CLIMB_RANGE (30), so that one stamina bar is always enough
+  FLAT_OFFSET: 2.5,  // Keeps flat ground halfway between two voxels, where CPU and GPU cannot round differently
+  UNDERCUT: 12, RAMP: 34,
+  VALLEY_Z: 7080, VALLEY_DEPTH: 60,
+  STACK_CELL: 230, STACK_LAYER: 15,
+  SLAB_X: -30, SLAB_Z: 7075, SLAB_Y: 184, SLAB_LEAN: 0.42, SLAB_LONG: 195, SLAB_WIDE: 46, SLAB_THICK: 15,
+  SLAB_PROP_X: -135,
+  TERRACE_X: 150, TERRACE_Z: 6830, TERRACE_HEIGHT: 812.5, // Levelled ground for t0
+  TOWERS: [[150, 6830], [-486, 6097], [610, 5971]], // Free of stacks for t0, t1 and t2 (towers.js)
+};
+
+// Above sea level, not relative to macroY, so that the steps are level where the land falls away
+function shelfHeight(x, z) {
+  const open = smoothstep(40, 240, Math.hypot(x - SPAWN_X, z - SPAWN_Z)); // Level around the start
+  const hills = fbm2(x * 0.0016 + 11.9, z * 0.0016 - 27.3, 3) * SHELVES.HILLS + fbm2(x * 0.0058 - 3.7, z * 0.0058 + 18.2, 2) * 18;
+  const valleyZ = SHELVES.VALLEY_Z + fbm2(x * 0.0013 + 5.1, 9.7, 2) * 160;
+  const height = getMacroElevation(x, z) + SHELVES.LEVEL + hills * open + SHELVES.START_RISE * (1 - open) - SHELVES.VALLEY_DEPTH * (1 - smoothstep(20, 170, Math.abs(z - valleyZ)));
+  const terrace = 1 - smoothstep(42, 130, Math.hypot(x - SHELVES.TERRACE_X, z - SHELVES.TERRACE_Z));
+  return height + (SHELVES.TERRACE_HEIGHT - height) * terrace;
+}
+
+const shelfFlat = (height) => Math.floor((height - SHELVES.FLAT_OFFSET) / SHELVES.STEP) * SHELVES.STEP + SHELVES.FLAT_OFFSET;
+
+function shelfColumn(x, z, macroY) {
+  const height = shelfHeight(x, z);
+  const slope = Math.max(0.04, Math.min(0.8, Math.hypot(shelfHeight(x + 10, z) - height, shelfHeight(x, z + 10) - height) / 10));
+  const flat = shelfFlat(height);
+  const wall = fbm2(x * 0.0062 + 44.7, z * 0.0062 + 3.4, 2);
+
+  // A stack of slabs, one per grid cell at most
+  const cx = Math.floor(x / SHELVES.STACK_CELL), cz = Math.floor(z / SHELVES.STACK_CELL);
+  const px = (cx + 0.5 + (hash2(cx + 9103, cz) - 0.5) * 0.4) * SHELVES.STACK_CELL;
+  const pz = (cz + 0.5 + (hash2(cx, cz + 9103) - 0.5) * 0.4) * SHELVES.STACK_CELL;
+  let near = Math.min(Math.hypot(px - SPAWN_X, (pz - SPAWN_Z) * 0.45) - 40, Math.hypot((px - SHELVES.SLAB_X) * 0.4, pz - SHELVES.SLAB_Z) - 40);
+  for (const [tx, tz] of SHELVES.TOWERS) near = Math.min(near, Math.hypot(px - tx, pz - tz));
+  let stackRadius = 0, stackTop = -999;
+  if (hash2(cx, cz + 9203) < 0.65 && near > 75 && Math.hypot(x - px, z - pz) < 60) {
+    stackRadius = 14 + 12 * hash2(cx + 9203, cz);
+    stackTop = shelfFlat(shelfHeight(px, pz)) - macroY
+      + SHELVES.STACK_LAYER * (1 + Math.floor(hash2(cx + 9301, cz) * 2.99));
+  }
+  const slabNear = Math.abs(x - SHELVES.SLAB_X) < SHELVES.SLAB_LONG + 30 && Math.abs(z - SHELVES.SLAB_Z) < SHELVES.SLAB_WIDE + 30;
+  return {
+    flat: flat - macroY,
+    behind: (height - flat) / slope,                // From the edge of this step
+    ahead: (flat + SHELVES.STEP - height) / slope,  // To the foot of the next
+    // Not on nearly level land, where a small hollow could end up with overhanging walls all round
+    undercut: SHELVES.UNDERCUT * smoothstep(0, 0.2, wall) * smoothstep(0.06, 0.14, slope),
+    ramp: SHELVES.RAMP * smoothstep(0.03, 0.18, -wall),
+    stackRadius, stackTop, sx: x - px, sz: z - pz, cx, cz, slabNear,
+    bedrock: flat - macroY - SHELVES.STEP - 12,
+    top: Math.max(flat - macroY + SHELVES.STEP, stackTop, slabNear ? SHELVES.SLAB_Y + 110 : 0),
+  };
+}
+
+function shelfDensity(x, y, z, c) {
+  const { STEP, STACK_LAYER } = SHELVES;
+  const rough = noise3D(x * 0.03, y * 0.012, z * 0.03, SEED + 2203) * 9 + noise3D(x * 0.07, y * 0.06, z * 0.07, SEED + 2309) * 2;
+  const up = y - c.flat - rough * 0.1;
+  const own = Math.min(-up * 0.07, (c.behind + rough * 0.6 - c.undercut * smoothstep(0.42, 0.62, -up / STEP)) * 0.06);
+  const next = Math.min((STEP - up) * 0.07, (c.ramp * (1 - up / STEP) + rough * 0.6 - c.ahead) * 0.06);
+  let d = Math.max(own, next, (-STEP - up) * 0.07);
+
+  if (c.stackRadius > 0) {
+    const below = c.stackTop - y;
+    const layer = Math.floor(below / STACK_LAYER);
+    const ox = (hash2(c.cx + layer * 31, c.cz + 9407) - 0.5) * 10, oz = (hash2(c.cx + 9407, c.cz + layer * 31) - 0.5) * 10;
+    const neck = smoothstep(0.55, 0.8, below / STACK_LAYER - layer);
+    const radius = c.stackRadius * (0.75 + 0.45 * hash2(c.cx + layer * 31, c.cz + 9511)) + 3 - neck * 6;
+    d = Math.max(d, Math.min((radius + rough * 0.4 - Math.hypot(c.sx - ox, c.sz - oz)) * 0.06, (below + rough * 0.1) * 0.07));
+  }
+  if (c.slabNear) {
+    const rx = x - SHELVES.SLAB_X, ry = y - SHELVES.SLAB_Y, rz = z - SHELVES.SLAB_Z;
+    const cos = Math.cos(SHELVES.SLAB_LEAN), sin = Math.sin(SHELVES.SLAB_LEAN);
+    const across = rx * sin + ry * cos; // The high end points to -x
+    const slab = Math.min(
+      SHELVES.SLAB_LONG + rough * 1.5 - Math.abs(rx * cos - ry * sin),
+      SHELVES.SLAB_WIDE + rough - Math.abs(rz),
+      SHELVES.SLAB_THICK + rough * 0.25 - Math.abs(across)
+    );
+    const prop = Math.min(15 + rough * 0.7 + Math.max(0, -across - 20) * 0.12 - Math.hypot(x - SHELVES.SLAB_PROP_X, rz), -across);
+    d = Math.max(d, slab * 0.06, prop * 0.06);
+  }
+  return Math.max(-1.8, Math.min(2.5, d));
 }
 
 export function sampleColumnContext(x, z) {
   const macroY = getMacroElevation(x, z);
-  const rSanctum = Math.hypot(x - SANCTUM_X, z - SANCTUM_Z);
-  if (rSanctum < 190) {
-    return { macroY, inSanctum: true, localCeiling: 30, karstFloor: 0 };
+  if (Math.hypot(x - SANCTUM_X, z - SANCTUM_Z) < 190) {
+    return { macroY, inSanctum: true, top: 30, karstFloor: 0 };
   }
 
-  const vert = getVerticalityFactor(x, z) * CFG_VERT_MULT;
-  const proximityCalm = smoothstep(220, 6200, rSanctum);
-  const localCeiling = getMidScaleCeiling(x, z, proximityCalm);
-  const karstFloor = getKarstFloor(x, z, localCeiling, proximityCalm);
-  const rugged = getRuggedness(x, z);
-  const strataPhase = fbm3(x * 0.005, 0, z * 0.005, SEED + 51, 2) * 1.2;
-
-  const shaftN1 = noise3D(x * 0.009, 0.5, z * 0.009, SEED + 307);
-  const shaftN2 = noise3D(x * 0.009 + 14.2, 0.5, z * 0.009 - 9.8, SEED + 409);
-  const shaftDist = Math.hypot(shaftN1, shaftN2);
-  const shaftCarve = shaftDist < 0.22 ? (1 - shaftDist / 0.22) * 2.1 : 0;
-
-  const basinNoise = fbm3(x * 0.0017, 0.25, z * 0.0017, SEED + 613, 2);
-  const threshold = 0.55 - CFG_OPEN_BASINS * 0.72;
-  const rawOpen = Math.max(0, Math.min(1, (basinNoise - threshold) / 0.42));
-  const openMask = rawOpen * rawOpen * (3 - 2 * rawOpen);
-  const valleyFloor = openMask > 0.001
-    ? karstFloor + 18 + fbm3(x * 0.006, 0.0, z * 0.006, SEED + 701, 2) * 14
-    : karstFloor + 18;
-
-  let hasBridge = false;
-  let bWeb1 = 0, bWeb2 = 0, deckY1 = 112, deckY2 = 158, basinSuppress = 0;
-  if (proximityCalm > 0.25 && openMask < 0.55) {
-    bWeb1 = 1.0 - Math.abs(fbm3(x * 0.0052, 0.1, z * 0.0052, SEED + 809, 2));
-    bWeb2 = 1.0 - Math.abs(fbm3(x * 0.0046 + 19.3, 0.4, z * 0.0046 - 11.7, SEED + 919, 2));
-    if (bWeb1 > 0.82 || bWeb2 > 0.84) {
-      hasBridge = true;
-      const slab = Math.max(40, localCeiling - karstFloor);
-      deckY1 = karstFloor + slab * 0.52 + noise3D(x * 0.004, 0, z * 0.004, SEED + 823) * 16;
-      deckY2 = karstFloor + slab * 0.76 + noise3D(x * 0.004, 1, z * 0.004, SEED + 941) * 16;
-      basinSuppress = 1.0 - smoothstep(0.15, 0.55, openMask);
-    }
+  const weights = regionTint(x, z);
+  let top = -999;  // Nothing but air above this
+  let bedrock = 0; // Nothing but rock below this
+  let shelf = null;
+  if (weights.shelves > 0.001) {
+    shelf = shelfColumn(x, z, macroY);
+    top = Math.max(top, shelf.top);
+    bedrock += shelf.bedrock * weights.shelves;
   }
-
-  return {
-    macroY,
-    inSanctum: false,
-    vert,
-    proximityCalm,
-    localCeiling,
-    karstFloor,
-    rugged,
-    strataPhase,
-    shaftCarve,
-    openMask,
-    valleyFloor,
-    hasBridge,
-    bWeb1,
-    bWeb2,
-    deckY1,
-    deckY2,
-    basinSuppress,
-  };
+  let canyon = null;
+  let strataPhase = 0;
+  if (weights.warm > 0.001) {
+    canyon = canyonColumn(x, z);
+    strataPhase = fbm3(x * 0.005, 0, z * 0.005, SEED + 51, 2) * 1.2;
+    top = Math.max(top, canyon.rim);
+    // Has to stay below whatever the canyons carve
+    const riftNear = 1 - smoothstep(180, 420, canyon.rift);
+    bedrock += (canyon.floor + (Math.min(canyon.floor, canyon.riftFloor) - canyon.floor) * riftNear - 12) * weights.warm;
+  }
+  let spire = null;
+  if (weights.spires > 0.001) {
+    spire = spireColumn(x, z);
+    top = Math.max(top, spire.top);
+    bedrock += spire.bedrock * weights.spires;
+  }
+  let arch = null;
+  if (weights.arches > 0.001) {
+    arch = archColumn(x, z);
+    top = Math.max(top, arch.highest);
+    bedrock += arch.bedrock * weights.arches;
+  }
+  let dune = null;
+  if (weights.dunes > 0.001) {
+    dune = duneColumn(x, z);
+    top = Math.max(top, dune.top);
+    bedrock += dune.bedrock * weights.dunes;
+  }
+  let crater = null;
+  if (weights.crater > 0.001) {
+    crater = craterColumn(x, z, macroY);
+    top = Math.max(top, crater.top);
+    bedrock += crater.bedrock * weights.crater;
+  }
+  return { macroY, inSanctum: false, weights, shelf, canyon, strataPhase, spire, arch, dune, crater, top, karstFloor: Math.max(-155, bedrock) };
 }
 
-export function sampleWorldDensityWithColumn(x, y, z, col, includeFineDetails = true) {
+export function sampleWorldDensityWithColumn(x, y, z, col) {
   const localY = y - col.macroY;
   if (col.inSanctum) return (10 - localY) * 0.15;
   if (localY <= col.karstFloor - TERRAIN_CFG.FLOOR_CUTOFF) return 2.5;
-  if (localY >= col.localCeiling + TERRAIN_CFG.CEIL_CUTOFF) return -1.8;
+  if (localY >= col.top + TERRAIN_CFG.CEIL_CUTOFF) return -1.8;
 
-  const { vert, proximityCalm, localCeiling, karstFloor, rugged, strataPhase, shaftCarve, openMask, valleyFloor } = col;
-  const slabThickness = Math.max(35, localCeiling - karstFloor);
-  const depthFrac = Math.max(0, Math.min(1.2, (localY - karstFloor) / slabThickness));
-  const baseSlope = (0.68 - depthFrac * (1.02 / Math.max(0.24, vert))) * 1.48;
-
-  const scale = 0.011 / CFG_CAVE_SCALE;
-
-  const warpAmp = (5.0 + 30.0 * rugged) * proximityCalm;
-  const warpX = fbm3(x * 0.0055, localY * 0.0055, z * 0.0055, SEED + 3.1, 2) * warpAmp;
-  const warpZ = fbm3(x * 0.0055 + 17, localY * 0.0055, z * 0.0055 - 11, SEED + 9.4, 2) * warpAmp;
-  const wx = x + warpX;
-  const wz = z + warpZ;
-
-  const macroRock = fbm3(wx * 0.0065, localY * 0.0022, wz * 0.0065, SEED, 2) * (0.28 + 0.76 * rugged * proximityCalm);
-  const fineCrag = rugged > 0.35
-    ? noise3D(wx * 0.018, localY * 0.018, wz * 0.018, SEED + 157) * 0.28 * (rugged - 0.35) * proximityCalm
-    : 0;
-
-  const levelFreq = (Math.PI * 2) / 36;
-  const rawStrata = Math.cos(localY * levelFreq + strataPhase);
-  const sharpStrata = Math.sign(rawStrata) * Math.pow(Math.abs(rawStrata), 1.0 - CFG_TERRACE * 0.55);
-  const strataTerm = sharpStrata * 0.52 * CFG_STRATA * rugged * proximityCalm;
-
-  let d = baseSlope + macroRock + fineCrag + strataTerm;
-
-  const upperCaveTaper = 1.0 - smoothstep(0.50, 0.88, depthFrac) * 0.72;
-  const gScale = 0.028 / CFG_CAVE_SCALE;
-  const g1 = gyroid(wx * gScale, localY * gScale * 1.15, wz * gScale);
-  const lowTunnelBoost = 1.0 + Math.max(0, 1.0 - depthFrac * 1.6) * 0.50;
-  const gyroidCarve = (0.58 - Math.abs(g1)) * 1.15 * CFG_GYROID * lowTunnelBoost * upperCaveTaper * (0.35 + 0.65 * proximityCalm) * (0.55 + 0.48 * rugged);
-  d -= Math.max(0, gyroidCarve);
-
-  if (includeFineDetails && depthFrac > 0.12 && depthFrac < 0.85 && proximityCalm > 0.2) {
-    const rampWave = Math.sin(localY * 0.075 + x * 0.022 + z * 0.018 + SEED * 0.5);
-    if (rampWave > 0.72) {
-      const rampBoost = (rampWave - 0.72) / 0.28;
-      const nearSurface = Math.exp(-d * d * 1.8);
-      d += rampBoost * nearSurface * 0.75 * proximityCalm;
-    }
-  }
-
-  const wA = fbm3(x * scale, localY * scale * 0.9, z * scale, SEED + 101, 2);
-  const wB = fbm3(x * scale + 31.4, localY * scale * 0.9 - 12.7, z * scale + 19.2, SEED + 211, 2);
-  const wormDist = Math.hypot(wA, wB);
-  const lowBoost = depthFrac < 0.45 ? 1.25 : 1.0;
-  const tunnelRadius = (0.24 + CFG_WORMHOLES * 0.26) * lowBoost * (0.45 + 0.55 * upperCaveTaper);
-  if (wormDist < tunnelRadius) {
-    d -= (1 - wormDist / tunnelRadius) * 2.3 * (0.35 + 0.65 * upperCaveTaper);
-  }
-
-  if (shaftCarve > 0) d -= shaftCarve;
-
-  if (openMask > 0.001) {
-    const openAirTarget = (valleyFloor - localY) * 0.068;
-    d = d * (1 - openMask * 0.88) + openAirTarget * (openMask * 0.88);
-  }
-
-  if (includeFineDetails && col.hasBridge && depthFrac > 0.40 && depthFrac < 0.90) {
-    const band1 = Math.exp(-Math.pow((localY - col.deckY1) / 15.0, 2));
-    const band2 = Math.exp(-Math.pow((localY - col.deckY2) / 14.0, 2));
-    const ribbon1 = Math.max(0, (col.bWeb1 - 0.85) / 0.15) * band1;
-    const ribbon2 = Math.max(0, (col.bWeb2 - 0.86) / 0.14) * band2;
-    const bridgeSolid = Math.max(ribbon1, ribbon2) * 2.4 * CFG_HIGH_BRIDGES * proximityCalm * col.basinSuppress;
-    if (bridgeSolid > 0.02) {
-      d = Math.max(d, bridgeSolid - 0.35);
-    }
-  }
-
-  d = Math.max(d, (karstFloor - localY) * 0.32);
-  return d;
+  const { weights, shelf, canyon, spire, arch, dune, crater } = col;
+  let d = 0;
+  if (shelf) d += shelfDensity(x, localY, z, shelf) * weights.shelves;
+  if (canyon) d += canyonDensity(x, localY, z, canyon, col.strataPhase) * weights.warm;
+  if (spire) d += spireDensity(x, localY, z, spire) * weights.spires;
+  if (arch) d += archDensity(x, localY, z, arch) * weights.arches;
+  if (dune) d += duneDensity(x, localY, z, dune) * weights.dunes;
+  if (crater) d += craterDensity(x, localY, z, crater) * weights.crater;
+  return Math.max(d, (col.karstFloor - localY) * 0.32);
 }
 
 export function sampleWorldDensity(x, y, z) {
@@ -377,8 +728,7 @@ export function findTopSurfaceY(x, z) {
   }
 }
 
-export function raymarchWorldDensity(origin, dir, nearDist, farDist, outPoint = null) {
-  const step = 14;
+export function raymarchWorldDensity(origin, dir, nearDist, farDist, outPoint = null, step = 14) {
   let prevT = nearDist;
   for (let t = nearDist; t <= farDist; ) {
     const px = origin.x + dir.x * t;
@@ -417,24 +767,40 @@ export function estimateApproxSurfaceY(x, z) {
   const rSanctum = Math.hypot(x - SANCTUM_X, z - SANCTUM_Z);
   if (rSanctum < 220) return macroY + 10;
 
-  const vert = getVerticalityFactor(x, z) * CFG_VERT_MULT;
-  const proximityCalm = smoothstep(220, 6200, rSanctum);
-  const localCeiling = getMidScaleCeiling(x, z, proximityCalm);
-  const karstFloor = getKarstFloor(x, z, localCeiling, proximityCalm);
-  const rugged = getRuggedness(x, z);
-
-  const rockN = fbm3(x * 0.0065, 0.35, z * 0.0065, SEED, 2);
-  const slab = Math.max(35, localCeiling - karstFloor);
-  const baseFrac = Math.min(0.95, 0.68 / (1.02 / Math.max(0.24, vert)));
-  let approxLocalY = karstFloor + Math.max(10, Math.min(slab, slab * baseFrac + rockN * 68 * rugged * proximityCalm));
-
-  const basinNoise = fbm3(x * 0.0017, 0.25, z * 0.0017, SEED + 613, 2);
-  const threshold = 0.55 - CFG_OPEN_BASINS * 0.72;
-  const rawOpen = Math.max(0, Math.min(1, (basinNoise - threshold) / 0.42));
-  const openMask = rawOpen * rawOpen * (3 - 2 * rawOpen);
-  if (openMask > 0.001) {
-    const valleyFloor = karstFloor + 18 + fbm3(x * 0.006, 0.0, z * 0.006, SEED + 701, 2) * 14;
-    approxLocalY = approxLocalY * (1 - openMask * 0.88) + valleyFloor * (openMask * 0.88);
+  const {
+    shelves: shelfWeight, warm: canyonWeight, spires: spireWeight, arches: archWeight, dunes: duneWeight, crater: craterWeight,
+  } = regionTint(x, z);
+  let approxLocalY = 0;
+  if (shelfWeight > 0.001) {
+    const c = shelfColumn(x, z, macroY);
+    const along = (x - SHELVES.SLAB_X) / Math.cos(SHELVES.SLAB_LEAN);
+    const onSlab = Math.abs(along) < SHELVES.SLAB_LONG && Math.abs(z - SHELVES.SLAB_Z) < SHELVES.SLAB_WIDE;
+    const slab = SHELVES.SLAB_Y + SHELVES.SLAB_THICK - (x - SHELVES.SLAB_X) * Math.tan(SHELVES.SLAB_LEAN);
+    approxLocalY = Math.max(c.flat, Math.hypot(c.sx, c.sz) < c.stackRadius ? c.stackTop : 0, onSlab ? slab : 0) * shelfWeight;
+  }
+  if (craterWeight > 0.001) {
+    const c = craterColumn(x, z, macroY);
+    const y = c.rim.dist < c.rim.radius ? c.rim.top : c.table < c.cap ? c.tableGround + c.tall : c.ground;
+    approxLocalY += (y) * craterWeight;
+  }
+  if (duneWeight > 0.001) {
+    const c = duneColumn(x, z);
+    approxLocalY += ((c.rock.dist < c.rock.radius ? c.rock.top : c.sand)) * duneWeight;
+  }
+  if (archWeight > 0.001) {
+    const c = archColumn(x, z);
+    const open = c.height > 12 && c.sill < c.floor && Math.abs(c.across) < 0.8 && c.hall < 0;
+    approxLocalY += ((c.hall > 0 ? c.roof + 56 : c.dist < c.half && !open ? c.top : c.floor)) * archWeight;
+  }
+  if (spireWeight > 0.001) {
+    const c = spireColumn(x, z);
+    approxLocalY += ((c.a.dist < c.a.radius ? c.a.top : c.floor)) * spireWeight;
+  }
+  if (canyonWeight > 0.001) {
+    const c = canyonColumn(x, z);
+    const top = c.rift < CANYON.RIFT_HALF + c.ledge * 7 ? Math.min(c.rim, c.riftFloor)
+      : c.line < c.half + c.ledge * 4 ? c.floor : c.rim;
+    approxLocalY += (top) * canyonWeight;
   }
 
   return macroY + approxLocalY;
@@ -491,7 +857,7 @@ export function buildCollisionChunks(cx, cz, n = 1, margin = GROUNDING_MARGIN) {
       const col = sampleColumnContext(wx, wz);
       cols[row + ix] = col;
       if (col.karstFloor < minFloor) minFloor = col.karstFloor;
-      if (col.localCeiling > maxTop) maxTop = col.localCeiling;
+      if (col.top > maxTop) maxTop = col.top;
     }
   }
 

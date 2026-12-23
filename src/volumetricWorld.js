@@ -13,7 +13,6 @@ import { createTerrainMaterial } from './terrainMaterial.js';
 import { CollisionCache } from './collision.js';
 import {
   WORLD_HALF_X,
-  WORLD_HALF_Z,
   SPAWN_X,
   SPAWN_Z,
   SANCTUM_X,
@@ -30,7 +29,6 @@ import {
 
 export {
   WORLD_HALF_X,
-  WORLD_HALF_Z,
   SANCTUM_WIN_RADIUS,
   getMacroElevation,
   findTopSurfaceY,
@@ -53,23 +51,27 @@ function createRng(seed) {
 const _cFloor = new THREE.Color(0x69707d);
 const _cWarm = new THREE.Color(0x8a5b42);
 const _cDeep = new THREE.Color(0x212d38);
+const _cSand = new THREE.Color(0xa39a8c);
 const _cAsh = new THREE.Color(0x262832);
+// Like bone and gold in shadeColor (gpuTerrain.js)
+const _cBone = new THREE.Color().setRGB(0.32, 0.25, 0.16);
+const _cGold = new THREE.Color().setRGB(0.29, 0.14, 0.07);
 
 // =========================================================
-// BUILD THE UNIFIED 20 KM WEBGPU VOLUMETRIC WORLD
+// BUILD THE UNIFIED 15 KM WEBGPU VOLUMETRIC WORLD
 // =========================================================
 export function buildVolumetricWorld(scene, renderer) {
   const rng = createRng(99103);
 
-  // 1. 4-Ring GPU-Resident Clipmap 3D Terrain (0m -> 17.8 km diameter in 4 drawIndirect calls!)
+  // 1. 5-Ring GPU-Resident Clipmap 3D Terrain (0m -> 17.8 km diameter in 5 drawIndirect calls!)
   const uPlayerPos = uniform(new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z));
 
   const terrainMat = createTerrainMaterial();
   const gpuTerrain = new GPUClipmapTerrain(renderer, scene, terrainMat);
 
-  // 2. Far-Range Continental Horizon Mesh (~8.8km -> 20km) using pure TSL NodeMaterial
+  // 2. Far-Range Continental Horizon Mesh (beyond ~7.8 km) using pure TSL NodeMaterial
   {
-    const macroGeo = new THREE.PlaneGeometry(14800, 23600, 180, 280);
+    const macroGeo = new THREE.PlaneGeometry(14800, 19200, 180, 228);
     macroGeo.rotateX(-Math.PI / 2);
     const pos = macroGeo.attributes.position;
     const cols = new Float32Array(pos.count * 3);
@@ -86,8 +88,9 @@ export function buildVolumetricWorld(scene, renderer) {
       const yNorm = Math.max(0, Math.min(1, approxY / 1020));
       const relief = Math.max(0, Math.min(1, (approxY - macroY) / 160));
       cTmp.lerpColors(_cDeep, _cFloor, Math.min(1, yNorm * 0.72 + relief * 0.35));
-      const { warm, ash } = regionTint(x, z);
-      cTmp.lerp(_cWarm, 0.45 * warm).lerp(_cAsh, 0.50 * ash);
+      const { warm, spires, arches, crater, dunes } = regionTint(x, z);
+      cTmp.lerp(_cWarm, 0.45 * warm).lerp(_cAsh, 0.50 * crater).lerp(_cSand, 0.7 * dunes)
+        .lerp(_cBone, 0.8 * spires).lerp(_cGold, 0.8 * arches);
       cols[i * 3] = cTmp.r;
       cols[i * 3 + 1] = cTmp.g;
       cols[i * 3 + 2] = cTmp.b;
@@ -137,24 +140,24 @@ export function buildVolumetricWorld(scene, renderer) {
 
   for (let i = 0; i < CRYSTAL_CLUSTERS; i++) {
     const cx = (rng() - 0.5) * 4600;
-    const cz = -8600 + (i / (CRYSTAL_CLUSTERS - 1)) * 18800;
+    const cz = -6800 + (i / (CRYSTAL_CLUSTERS - 1)) * 14100;
     const col = sampleColumnContext(cx, cz);
     const macroY = col.macroY;
     let floorY = null;
     const lyStart = col.karstFloor + 2;
-    const lyEnd = Math.min(col.localCeiling - 8, col.karstFloor + 140);
+    const lyEnd = Math.min(col.top - 8, col.karstFloor + 140);
     for (let ly = lyStart; ly < lyEnd; ly += 2.5) {
       if (
-        sampleWorldDensityWithColumn(cx, macroY + ly, cz, col, false) <= 0 &&
-        sampleWorldDensityWithColumn(cx, macroY + ly - 2.5, cz, col, false) > 0 &&
-        sampleWorldDensityWithColumn(cx, macroY + ly - 6.0, cz, col, false) > 0
+        sampleWorldDensityWithColumn(cx, macroY + ly, cz, col) <= 0 &&
+        sampleWorldDensityWithColumn(cx, macroY + ly - 2.5, cz, col) > 0 &&
+        sampleWorldDensityWithColumn(cx, macroY + ly - 6.0, cz, col) > 0
       ) {
         // Refine exact floor height via 4-step bisection so crystals never float!
         let lo = ly - 2.5;
         let hi = ly;
         for (let b = 0; b < 4; b++) {
           const mid = (lo + hi) * 0.5;
-          if (sampleWorldDensityWithColumn(cx, macroY + mid, cz, col, false) > 0) lo = mid;
+          if (sampleWorldDensityWithColumn(cx, macroY + mid, cz, col) > 0) lo = mid;
           else hi = mid;
         }
         floorY = macroY + lo;
@@ -185,7 +188,7 @@ export function buildVolumetricWorld(scene, renderer) {
     pooledCrystalLights.push(pl);
   }
 
-  // 5. Instanced Speed Surge Buffs (> 10 km from the Arbiter)
+  // 5. Instanced Speed Surge Buffs (beyond the Arbiter's reach)
   const speedBuffs = [];
   const mapFeatures = { buffs: [] };
 
@@ -202,7 +205,7 @@ export function buildVolumetricWorld(scene, renderer) {
   buffInstMesh.frustumCulled = false;
 
   for (let i = 0; i < BUFF_COUNT; i++) {
-    const bz = i === 0 ? 10410 : 650 + (i / (BUFF_COUNT - 1)) * 9600;
+    const bz = i === 0 ? SPAWN_Z - 50 : 200 + (i / (BUFF_COUNT - 1)) * 7100;
     const bx = i === 0 ? 14 : (rng() - 0.5) * 4200;
     const by = findTopSurfaceY(bx, bz);
     _instDummy.position.set(bx, by + 2.2, bz);
@@ -216,7 +219,7 @@ export function buildVolumetricWorld(scene, renderer) {
   buffInstMesh.instanceMatrix.needsUpdate = true;
   scene.add(buffInstMesh);
 
-  // 6. THE SANCTUM & INVERTED OBSIDIAN PYLON AT (0, baseY, -9500)
+  // 6. THE SANCTUM & INVERTED OBSIDIAN PYLON
   const sanctumGroup = new THREE.Group();
   const baseGroundY = getMacroElevation(SANCTUM_POS.x, SANCTUM_POS.z) + 10;
   sanctumGroup.position.set(SANCTUM_POS.x, baseGroundY, SANCTUM_POS.z);
@@ -315,7 +318,7 @@ export function buildVolumetricWorld(scene, renderer) {
     },
     ensureChunksAround(x, z) {
       uPlayerPos.value.set(x, 0, z);
-      gpuTerrain.update(x, z, false);
+      gpuTerrain.update(x, z);
       collision.loadNow(x, z);
     },
     update(dt, elapsed, playerPos) {
@@ -329,7 +332,7 @@ export function buildVolumetricWorld(scene, renderer) {
         const px = playerPos.x;
         const pz = playerPos.z;
         uPlayerPos.value.copy(playerPos);
-        gpuTerrain.update(px, pz, false);
+        gpuTerrain.update(px, pz);
         collision.update(px, pz);
 
         if (updateTick % 5 === 0) {

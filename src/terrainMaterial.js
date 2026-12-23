@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraPosition, cameraViewMatrix, clamp, float, positionWorld, vec3, vec4, vertexColor, wgslFn } from 'three/tsl';
+import { attribute, cameraPosition, cameraViewMatrix, clamp, float, positionLocal, positionWorld, select, uniform, vec3, vec4, vertexColor, wgslFn } from 'three/tsl';
 
 // Value noise with its analytic gradient: xyz = gradient, w = value in -1..1
 const noiseGrad = wgslFn(/* wgsl */ `
@@ -66,9 +66,31 @@ const rockDetail = wgslFn(/* wgsl */ `
   }
 `, [noiseGrad]);
 
+// The same for sand: wind ripples that wander and fork, and fine grain
+const sandDetail = wgslFn(/* wgsl */ `
+  fn sandDetail(p: vec3<f32>, dist: f32) -> vec4<f32> {
+    let fade = 1.0 - smoothstep(25.0, 85.0, dist);
+    if (fade <= 0.0) { return vec4<f32>(0.0); }
+    let bend = rockNoiseGrad(vec3<f32>(p.x * 0.16, 3.0, p.z * 0.16));
+    let small = rockNoiseGrad(vec3<f32>(p.x * 0.7, 9.0, p.z * 0.7));
+    let phase = p.z * 6.4 + p.x * 1.5 + bend.w * 7.0 + small.w * 1.1;
+    let along = vec3<f32>(1.5 + bend.x * 1.12, 0.0, 6.4 + bend.z * 1.12);
+    let strength = fade * (0.55 + 0.45 * smoothstep(-0.4, 0.4, bend.w));
+    var slope = along * cos(phase) * 0.028 * strength;
+    var tone = sin(phase) * 0.05 * strength;
+    let grain = 1.0 - smoothstep(4.0, 16.0, dist);
+    if (grain > 0.0) {
+      let g = rockNoiseGrad(p * 19.0);
+      slope += g.xyz * 0.07 * grain;
+      tone += g.w * 0.06 * grain;
+    }
+    return vec4<f32>(slope, tone);
+  }
+`, [noiseGrad]);
+
 const unpackColor = wgslFn(/* wgsl */ `
   fn unpackTerrainColor(v: f32) -> vec3<f32> {
-    let u = u32(round(v));
+    let u = u32(round(abs(v)));
     let c = vec3<f32>(f32(u >> 16u), f32((u >> 8u) & 255u), f32(u & 255u)) / 255.0;
     return c * c;
   }
@@ -94,17 +116,25 @@ const shadingNormal = wgslFn(/* wgsl */ `
 const CAVE_GLOW = vec3(0.0052, 0.0064, 0.0098);
 const CAVE_GLOW_DIR = vec3(0.48, -0.60, -0.64);
 
-// The vertex 'color' attribute holds a packed colour in x and the smooth normal in yzw (see emitQuad in gpuTerrain.js).
+// The vertex 'color' attribute holds a packed colour in x (negative for sand) and the smooth normal in yzw (see emitQuad in gpuTerrain.js).
 // All close-up detail is generated per pixel here.
 export function createTerrainMaterial() {
   const data = vertexColor();
   const dist = positionWorld.distance(cameraPosition).toVar('terrainDistance');
-  const detail = rockDetail(positionWorld, dist).toVar('rockDetailValue');
+  const detail = select(data.x.lessThan(0), sandDetail(positionWorld, dist), rockDetail(positionWorld, dist)).toVar('surfaceDetailValue');
   // Not normalWorld: it breaks on geometry without a normal attribute in three r170
   const facet = positionWorld.dFdx().cross(positionWorld.dFdy()).normalize();
   const normal = shadingNormal(facet, data.yzw, detail.xyz, dist).toVar('terrainNormalValue');
 
+  // Every ring holds rock for its whole square; the part a finer ring draws is collapsed to a point here. That way
+  // the finer ring can move without the coarser one being rebuilt.
+  const hole = uniform(new THREE.Vector4()).onObjectUpdate(({ object }, self) => { self.value.copy(object.userData.hole); });
+  const cell = attribute('gridCell', 'vec4').w;
+  const cellX = cell.div(256).floor(), cellZ = cell.mod(256);
+  const covered = cellX.greaterThan(hole.x).and(cellX.lessThan(hole.y)).and(cellZ.greaterThan(hole.z)).and(cellZ.lessThan(hole.w));
+
   const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0.05, flatShading: true, side: THREE.FrontSide });
+  mat.positionNode = covered.select(vec3(0, -1e5, 0), positionLocal);
   mat.colorNode = unpackColor(data.x).mul(float(1).add(detail.w));
   mat.roughnessNode = clamp(float(0.9).sub(detail.w.mul(0.25)), 0.74, 0.98);
   mat.emissiveNode = CAVE_GLOW.mul(normal.dot(CAVE_GLOW_DIR).mul(0.5).add(0.6)).mul(float(1).add(detail.w));

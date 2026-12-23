@@ -1,9 +1,12 @@
 import * as THREE from 'three/webgpu';
 import { uniform, uv, normalView, positionViewDirection, dot, max, pow, smoothstep } from 'three/tsl';
+import { rockBetween } from './collision.js';
 import { findTopSurfaceY, raymarchWorldDensity, SANCTUM_POS } from './volumetricWorld.js';
 
 // Colossal Astral Prism ("THE ARBITER") suspended 1.92 km above the Northern Sanctum!
 export const EYE_POS = new THREE.Vector3(SANCTUM_POS.x, 1920, SANCTUM_POS.z);
+const SUN_SHADOW_REACH = 1200; // Metres to either side of the player
+const SUN_DISTANCE = 2400; // How far towards the Arbiter rock still casts shadows
 export const WATCHER_REACH = 7600; // 7.6 km effective scanning reach
 
 const BEAM_HALF_ANGLE = 0.044;
@@ -29,7 +32,7 @@ export class Watcher {
     this.angleToPlayer = Math.PI;
     this.beamDistToPlayer = 9999;
 
-    this.focusPos = new THREE.Vector3(-850, 80, -5200);
+    this.focusPos = new THREE.Vector3(-850, 80, -3200);
     this.currentDir = this.focusPos.clone().sub(EYE_POS).normalize();
     this.desiredDir = this.currentDir.clone();
 
@@ -43,15 +46,15 @@ export class Watcher {
     this._cachedBeamHit = { point: this.focusPos.clone(), distance: 4800 };
 
     this.patrolPoints = [
-      new THREE.Vector3(-1200, 20, -3200),
-      new THREE.Vector3(980, 20, -4200),
-      new THREE.Vector3(1400, 20, -6100),
-      new THREE.Vector3(-920, 20, -7200),
-      new THREE.Vector3(520, 20, -8400),
-      new THREE.Vector3(-1450, 20, -5400),
-      new THREE.Vector3(240, 20, -2600),
-      new THREE.Vector3(-640, 20, -8600),
-      new THREE.Vector3(1150, 20, -3600),
+      new THREE.Vector3(-1200, 20, -1200),
+      new THREE.Vector3(980, 20, -2200),
+      new THREE.Vector3(1400, 20, -4100),
+      new THREE.Vector3(-920, 20, -5200),
+      new THREE.Vector3(520, 20, -6400),
+      new THREE.Vector3(-1450, 20, -3400),
+      new THREE.Vector3(240, 20, -600),
+      new THREE.Vector3(-640, 20, -6600),
+      new THREE.Vector3(1150, 20, -1600),
     ].map((p) => {
       p.y = findTopSurfaceY(p.x, p.z) + 2;
       return p;
@@ -156,17 +159,17 @@ export class Watcher {
   _buildLights() {
     this.sunDirLight = new THREE.DirectionalLight(0xffa458, 1.55);
     this.sunDirLight.castShadow = true;
-    this.sunDirLight.shadow.mapSize.width = 2048;
+    this.sunDirLight.shadow.mapSize.width = 4096;
     this.sunDirLight.shadow.mapSize.height = 2048;
-    const d = 340;
-    this.sunDirLight.shadow.camera.left = -d;
-    this.sunDirLight.shadow.camera.right = d;
-    this.sunDirLight.shadow.camera.top = d;
-    this.sunDirLight.shadow.camera.bottom = -d;
+    // The light comes in almost level, so the map needs width, not height
+    this.sunDirLight.shadow.camera.left = -SUN_SHADOW_REACH;
+    this.sunDirLight.shadow.camera.right = SUN_SHADOW_REACH;
+    this.sunDirLight.shadow.camera.top = 420;
+    this.sunDirLight.shadow.camera.bottom = -420;
     this.sunDirLight.shadow.camera.near = 100;
-    this.sunDirLight.shadow.camera.far = 2800;
+    this.sunDirLight.shadow.camera.far = SUN_DISTANCE + 2400;
     this.sunDirLight.shadow.bias = -0.0003;
-    this.sunDirLight.shadow.normalBias = 0.10;
+    this.sunDirLight.shadow.normalBias = 2.5; // Less, and flat tower decks shadow themselves in stripes that crawl as you walk
 
     this.sunTarget = new THREE.Object3D();
     this.scene.add(this.sunTarget);
@@ -205,7 +208,7 @@ export class Watcher {
     this.patrolIndex = 0;
     this.patrolWait = 0;
     this.searchTimer = 0;
-    this.focusPos.set(-850, findTopSurfaceY(-850, -5200) + 2, -5200);
+    this.focusPos.set(-850, findTopSurfaceY(-850, -3200) + 2, -3200);
     this.currentDir.copy(this.focusPos).sub(EYE_POS).normalize();
     this.desiredDir.copy(this.currentDir);
     this.smoothBeamDist = EYE_POS.distanceTo(this.focusPos);
@@ -249,9 +252,7 @@ export class Watcher {
     const dir = this._tmpVec1.copy(playerHeadPos).sub(EYE_POS);
     const dist = dir.length();
     dir.divideScalar(dist);
-    const maxDist = dist - 1.2;
-    const hit = raymarchWorldDensity(EYE_POS, dir, 260, maxDist, null);
-    if (hit >= 0) return false;
+    if (rockBetween(this.world.collision, EYE_POS, playerHeadPos, 260)) return false;
 
     // Also check nearby structures (Laser Towers & Sanctum obsidian pylons) for cover!
     const solids = this.world.getExtraSolidsNear(playerHeadPos.x, playerHeadPos.z, 45);
@@ -319,7 +320,7 @@ export class Watcher {
     const horizDistToEye = Math.hypot(eyeToPlayerDir.x, eyeToPlayerDir.z);
     eyeToPlayerDir.normalize();
     this.sunTarget.position.copy(player.position);
-    this.sunDirLight.position.copy(player.position).addScaledVector(eyeToPlayerDir, -1200);
+    this.sunDirLight.position.copy(player.position).addScaledVector(eyeToPlayerDir, -SUN_DISTANCE);
     this.sunDirLight.intensity = Math.max(0.35, Math.min(1.65, 1.65 - (horizDistToEye / 20000) * 1.25));
 
     const focusNearEnough = horizDistToEye < 10500;

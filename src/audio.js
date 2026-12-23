@@ -368,6 +368,26 @@ export class DreadAudio {
     clank.stop(now + 0.16);
   }
 
+  // Rock breaking away and falling as rubble
+  playHookSlip() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    for (const [delay, frequency, volume, length] of [[0.09, 420, 0.3, 0.16], [0.2, 1500, 0.07, 0.14], [0.33, 1100, 0.05, 0.16], [0.47, 1800, 0.03, 0.2]]) {
+      const noise = this.ctx.createBufferSource();
+      noise.buffer = this.noiseBuf;
+      const band = this.ctx.createBiquadFilter();
+      band.type = 'bandpass';
+      band.frequency.value = frequency * (0.9 + Math.random() * 0.2);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(volume, now + delay);
+      g.gain.exponentialRampToValueAtTime(0.0005, now + delay + length);
+      noise.connect(band);
+      band.connect(g);
+      g.connect(this.master);
+      noise.start(now + delay, Math.random() * 2, length + 0.01);
+    }
+  }
+
   playGrappleRelease() {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
