@@ -1175,6 +1175,7 @@ export class GPUClipmapTerrain {
     this.pipeClamp   = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'clampIndirect' } });
 
     // Create the GPU-resident Clipmap Ring meshes using Three.js StorageBufferAttribute + IndirectStorageBufferAttribute
+    this.version = 0;
     this.rings = RING_CONFIGS.map((cfg, ringIdx) => {
       const posAttr = new THREE.StorageBufferAttribute(cfg.maxVerts, 4);
       const colAttr = new THREE.StorageBufferAttribute(cfg.maxVerts, 4);
@@ -1290,6 +1291,7 @@ export class GPUClipmapTerrain {
     ring.maxZ = originZ + (g - 1) * voxelSize;
     this._updateHole(ring.index);
     this._updateHole(ring.index + 1);
+    this.version++; // Shadow maps drawn before this are out of date
   }
 
   _run(ring, steps) {

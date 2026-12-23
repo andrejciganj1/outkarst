@@ -6,6 +6,7 @@ import { DreadAudio } from './audio.js';
 import { ShadowMinimap } from './minimap.js';
 import { LaserTowerManager } from './towers.js';
 import { createSky } from './sky.js';
+import { ResolutionControl } from './quality.js';
 
 // =========================================================
 // WEBGPU RENDERER & SCENE SETUP
@@ -16,7 +17,9 @@ const renderer = new THREE.WebGPURenderer({
   antialias: true,
   powerPreference: 'high-performance',
 });
-renderer.setPixelRatio(Math.min(window.devicePixelRatio, 1.25));
+const FULL_RATIO = Math.min(window.devicePixelRatio, 1.25);
+renderer.setPixelRatio(FULL_RATIO);
+const resolution = new ResolutionControl([1, 0.8, 0.64].map((s) => s * FULL_RATIO), (ratio) => renderer.setPixelRatio(ratio));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.LinearToneMapping;
@@ -587,6 +590,7 @@ function animate(frameTime = performance.now()) {
   const frameStart = DEBUG_HANDLE ? performance.now() : 0;
   // Time between displayed frames, not between runs of this function: those vary by several ms, which shakes the view near walls
   const dt = lastFrameTime ? Math.max(0, Math.min((frameTime - lastFrameTime) / 1000, 0.05)) : 0;
+  if (lastFrameTime && gameState === 'PLAYING') resolution.frame(frameTime - lastFrameTime);
   lastFrameTime = frameTime;
   elapsed += dt;
 

@@ -7,6 +7,10 @@ import { findTopSurfaceY, raymarchWorldDensity, SANCTUM_POS } from './volumetric
 export const EYE_POS = new THREE.Vector3(SANCTUM_POS.x, 1920, SANCTUM_POS.z);
 const SUN_SHADOW_REACH = 1200; // Metres to either side of the player
 const SUN_DISTANCE = 2400; // How far towards the Arbiter rock still casts shadows
+const SUN_STEP = 8; // Metres the player moves before the sun's shadows are drawn again
+const SHADOW_MAX_AGE = 1; // Seconds; in case something else changed, such as the set of lights
+const BEAM_SHADOW_MARGIN = 1.35; // The beam's shadow map is this much wider than the beam, so it can turn a little before a redraw
+const SHADOW_ROCK_REACH = 2300; // Beyond this from the player no rock casts shadows (rings 0 to 2)
 export const WATCHER_REACH = 7600; // 7.6 km effective scanning reach
 
 const BEAM_HALF_ANGLE = 0.044;
@@ -171,6 +175,8 @@ export class Watcher {
     this.sunDirLight.shadow.bias = -0.0003;
     this.sunDirLight.shadow.normalBias = 2.5; // Less, and flat tower decks shadow themselves in stripes that crawl as you walk
 
+    this.sunDirLight.shadow.autoUpdate = false; // See _updateShadows
+
     this.sunTarget = new THREE.Object3D();
     this.scene.add(this.sunTarget);
     this.sunDirLight.target = this.sunTarget;
@@ -192,6 +198,12 @@ export class Watcher {
     this.focusLight.shadow.camera.far = 7800;
     this.focusLight.shadow.bias = -0.00015;
     this.focusLight.shadow.normalBias = 0.04;
+    this.focusLight.shadow.focus = BEAM_SHADOW_MARGIN;
+    this.focusLight.shadow.autoUpdate = false;
+    this._shadowsOf = this._beamShadowOf = -1; // Terrain version in each shadow map
+    this._sunDrawn = this._beamDrawn = -Infinity;
+    this._sunAt = new THREE.Vector3(Infinity, 0, 0);
+    this._beamShadowDir = new THREE.Vector3();
 
     this.focusTargetObj = new THREE.Object3D();
     this.focusTargetObj.position.copy(this.focusPos);
@@ -269,6 +281,30 @@ export class Watcher {
     return true;
   }
 
+  // Drawing the shadow maps costs over a third of the GPU's time, and nothing that casts a shadow moves. So they are
+  // drawn again only when the player has moved on or the terrain mesh was replaced.
+  _updateSun(playerPos, eyeToPlayerDir, elapsed) {
+    const { version } = this.world.gpuTerrain;
+    if (elapsed - this._sunDrawn < SHADOW_MAX_AGE && this._shadowsOf === version && this._sunAt.distanceToSquared(playerPos) < SUN_STEP * SUN_STEP) return;
+    this._sunDrawn = elapsed;
+    this._shadowsOf = version;
+    this._sunAt.copy(playerPos);
+    this.sunTarget.position.copy(playerPos);
+    this.sunDirLight.position.copy(playerPos).addScaledVector(eyeToPlayerDir, -SUN_DISTANCE);
+    this.sunDirLight.shadow.needsUpdate = true;
+  }
+
+  _updateBeamShadow(playerPos, elapsed) {
+    if (Math.hypot(this.focusPos.x - playerPos.x, this.focusPos.z - playerPos.z) > SHADOW_ROCK_REACH) return;
+    const { version } = this.world.gpuTerrain;
+    const turned = this._beamShadowDir.angleTo(this.currentDir);
+    if (elapsed - this._beamDrawn < SHADOW_MAX_AGE && this._beamShadowOf === version && turned < BEAM_HALF_ANGLE * (BEAM_SHADOW_MARGIN - 1) * 0.9) return;
+    this._beamDrawn = elapsed;
+    this._beamShadowOf = version;
+    this._beamShadowDir.copy(this.currentDir);
+    this.focusLight.shadow.needsUpdate = true;
+  }
+
   _raycastFocusBeam() {
     const maxRange = 6400;
     const hitDist = raymarchWorldDensity(EYE_POS, this.currentDir, 280, maxRange, this._terrainHitPt);
@@ -319,8 +355,7 @@ export class Watcher {
     const eyeToPlayerDir = this._tmpVec2.copy(player.position).sub(EYE_POS);
     const horizDistToEye = Math.hypot(eyeToPlayerDir.x, eyeToPlayerDir.z);
     eyeToPlayerDir.normalize();
-    this.sunTarget.position.copy(player.position);
-    this.sunDirLight.position.copy(player.position).addScaledVector(eyeToPlayerDir, -SUN_DISTANCE);
+    this._updateSun(player.position, eyeToPlayerDir, elapsed);
     this.sunDirLight.intensity = Math.max(0.35, Math.min(1.65, 1.65 - (horizDistToEye / 20000) * 1.25));
 
     const focusNearEnough = horizDistToEye < 10500;
@@ -427,6 +462,7 @@ export class Watcher {
     const beamScale = Math.max(1.0, (this.smoothBeamDist + 8) / 100);
     this.beamMesh.scale.set(beamScale, beamScale, beamScale);
     this.focusTargetObj.position.copy(beamHit.point);
+    this._updateBeamShadow(player.position, elapsed);
 
     const isDanger = this.state === 'TURNING' || this.state === 'LOCKED';
     const pulse = 0.5 + 0.5 * Math.sin(elapsed * (isDanger ? 9 : 2.2));
