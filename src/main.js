@@ -22,8 +22,8 @@ renderer.setPixelRatio(FULL_RATIO);
 const resolution = new ResolutionControl([1, 0.8, 0.64].map((s) => s * FULL_RATIO), (ratio) => renderer.setPixelRatio(ratio));
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
-renderer.toneMapping = THREE.LinearToneMapping;
-renderer.toneMappingExposure = 1.08;
+renderer.toneMapping = THREE.ACESFilmicToneMapping;
+renderer.toneMappingExposure = 1.4;
 
 const scene = new THREE.Scene();
 scene.background = new THREE.Color(0x0c1120);

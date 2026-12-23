@@ -4,6 +4,7 @@ import {
 } from 'three/tsl';
 import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { rockAlong, rockBetween } from './collision.js';
+import { addHaze } from './haze.js';
 import { findTopSurfaceY } from './volumetricWorld.js';
 
 export const TOWER_RANGE = 1000; // 1.0 km laser engagement range
@@ -60,6 +61,19 @@ const TOWER_LAYOUT = [
 // half the screen; this one is never wider than a small angle, nor thinner than about a pixel far away.
 const BEAM_HALF_STEPS = 24;
 const BEAM_GLOW = 4; // Width of the glow, in beam widths
+
+function createGlowTexture() {
+  const size = 64, data = new Uint8Array(size * size * 4);
+  for (let i = 0; i < size * size; i++) {
+    const r = Math.hypot((i % size) - 31.5, Math.floor(i / size) - 31.5) / 32;
+    const v = Math.min(1, Math.exp(-r * r * 40) + 0.35 * Math.max(0, 1 - r) ** 3);
+    data.set([255 * v, 255 * v, 255 * v, 255], i * 4);
+  }
+  const texture = new THREE.DataTexture(data, size, size);
+  texture.minFilter = texture.magFilter = THREE.LinearFilter;
+  texture.needsUpdate = true;
+  return texture;
+}
 
 function createBeamGeometry() {
   const position = [], index = [];
@@ -125,28 +139,28 @@ export class LaserTowerManager {
   }
 
   _buildTowers() {
-    const towerMat = new THREE.MeshStandardMaterial({
+    const towerMat = addHaze(new THREE.MeshStandardNodeMaterial({
       color: 0x22252e,
       roughness: 0.72,
       metalness: 0.35,
       flatShading: true,
       shadowSide: THREE.DoubleSide,
-    });
+    }));
 
-    const rampMat = new THREE.MeshStandardMaterial({
+    const rampMat = addHaze(new THREE.MeshStandardNodeMaterial({
       color: 0x3b404d,
       roughness: 0.85,
       metalness: 0.2,
       flatShading: true,
       shadowSide: THREE.DoubleSide,
-    });
+    }));
 
-    const platformMat = new THREE.MeshStandardMaterial({
+    const platformMat = addHaze(new THREE.MeshStandardNodeMaterial({
       color: 0x2d323e,
       roughness: 0.78,
       metalness: 0.25,
       flatShading: true,
-    });
+    }));
 
     // Shared geometries across all towers (20x less GPU memory & faster boot!)
     const height = 24;
@@ -172,12 +186,13 @@ export class LaserTowerManager {
     const entryMarkerMat = new THREE.MeshBasicMaterial({ color: 0x8ee4ff });
     const coreGeo = new THREE.OctahedronGeometry(2.3, 0);
     const antennaGeo = new THREE.CylinderGeometry(0.25, 0.7, 14, 6);
-    const spireMat = new THREE.MeshStandardMaterial({
+    const spireMat = addHaze(new THREE.MeshStandardNodeMaterial({
       color: 0x1b1e28,
       roughness: 0.6,
       metalness: 0.5,
-    });
+    }));
     const impactGeo = new THREE.SphereGeometry(1.15, 10, 10);
+    const beaconGlow = createGlowTexture();
 
     const sides = [
       { x: 0, z: R, rotY: 0, landX: R, landZ: R },               // Flight 0 (South): SW -> SE
@@ -274,6 +289,13 @@ export class LaserTowerManager {
       antenna.position.y = height + 10;
       group.add(antenna);
 
+      // A slow warning light that shows for kilometres: something of known size, by which to judge the distance
+      const beacon = new THREE.Sprite(new THREE.SpriteMaterial({
+        map: beaconGlow, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+      }));
+      beacon.position.set(cfg.x, baseY + height + 17.5, cfg.z);
+      this.scene.add(beacon);
+
       // 5. Thin High-Energy Laser Beam Mesh
       const { material: beamMat, beam } = createBeamMaterial();
       const beamMesh = new THREE.Mesh(beamGeo, beamMat);
@@ -313,6 +335,7 @@ export class LaserTowerManager {
         group,
         coreMesh,
         coreMat,
+        beacon,
         beamMesh,
         beam,
         impactMesh,
@@ -421,6 +444,12 @@ export class LaserTowerManager {
     for (let i = 0; i < this.towers.length; i++) {
       const t = this.towers[i];
       const horizDist = Math.hypot(player.position.x - t.x, player.position.z - t.z);
+
+      // Never smaller than about two pixels, but dimmer with distance
+      const blink = Math.max(0, Math.sin(elapsed * 1.5 + i * 2.4)) ** 6;
+      t.beacon.scale.setScalar(Math.max(5, horizDist * 0.0075));
+      t.beacon.material.color.setHex(t.disabled ? 0x3aa6cc : 0xff3528);
+      t.beacon.material.opacity = (t.disabled ? 0.35 : 0.12 + 0.88 * blink) * Math.exp(-horizDist / 9000);
 
       // Distance-cull far towers (> 3.5 km) for 60fps performance
       const visible = horizDist < 3600;

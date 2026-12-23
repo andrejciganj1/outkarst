@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { addHaze } from './haze.js';
 import { attribute, cameraPosition, cameraViewMatrix, clamp, float, positionLocal, positionWorld, select, uniform, vec3, vec4, vertexColor, wgslFn } from 'three/tsl';
 
 // Value noise with its analytic gradient: xyz = gradient, w = value in -1..1
@@ -139,5 +140,5 @@ export function createTerrainMaterial() {
   mat.roughnessNode = clamp(float(0.9).sub(detail.w.mul(0.25)), 0.74, 0.98);
   mat.emissiveNode = CAVE_GLOW.mul(normal.dot(CAVE_GLOW_DIR).mul(0.5).add(0.6)).mul(float(1).add(detail.w));
   mat.normalNode = cameraViewMatrix.mul(vec4(normal, 0)).xyz;
-  return mat;
+  return addHaze(mat);
 }

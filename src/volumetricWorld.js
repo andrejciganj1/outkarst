@@ -10,6 +10,7 @@ import {
 } from 'three/tsl';
 import { GPUClipmapTerrain } from './gpuTerrain.js';
 import { createTerrainMaterial } from './terrainMaterial.js';
+import { addHaze } from './haze.js';
 import { CollisionCache } from './collision.js';
 import {
   WORLD_HALF_X,
@@ -110,6 +111,7 @@ export function buildVolumetricWorld(scene, renderer) {
       flatShading: true,
       side: THREE.FrontSide,
     });
+    addHaze(macroMat);
     macroMat.positionNode = vec3(positionLocal.x, morphedY, positionLocal.z);
 
     const macroMesh = new THREE.Mesh(macroGeo, macroMat);
@@ -224,12 +226,12 @@ export function buildVolumetricWorld(scene, renderer) {
   const baseGroundY = getMacroElevation(SANCTUM_POS.x, SANCTUM_POS.z) + 10;
   sanctumGroup.position.set(SANCTUM_POS.x, baseGroundY, SANCTUM_POS.z);
 
-  const obsidianMat = new THREE.MeshStandardMaterial({
+  const obsidianMat = addHaze(new THREE.MeshStandardNodeMaterial({
     color: 0x151722,
     roughness: 0.45,
     metalness: 0.48,
     flatShading: true,
-  });
+  }));
 
   const sanctumPylons = [];
   const pylonGeo = new THREE.BoxGeometry(18, 120, 18);
