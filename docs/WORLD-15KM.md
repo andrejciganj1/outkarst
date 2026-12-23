@@ -1,6 +1,6 @@
 # The 15 km world
 
-Status: all six regions are built. Length, canyons, spires, arches and the rule that the hook fails in canyon rock have been played and liked; dunes, crater and shelves wait for a playtest. About 44% of the sand is hidden from the Arbiter at their start and 16% at their end; inside the crater about 11% is, under table rocks. All 22 tower ramps can be walked (`tests/towers.test.mjs`). Next: the last pits, full checks and a playtest from start to Sanctum. Ships as one change, because it breaks saves.
+Status: all six regions are built. Length, canyons, spires, arches and the rule that the hook fails in canyon rock have been played and liked; dunes, crater and shelves wait for a playtest. About 44% of the sand is hidden from the Arbiter at their start and 16% at their end; inside the crater about 11% is, under table rocks. All 36 tower ramps can be walked (`tests/towers.test.mjs`). Next: the last pits, full checks and a playtest from start to Sanctum. Ships as one change, because it breaks saves.
 
 ## Today, measured
 
@@ -32,11 +32,11 @@ Start at z 7500, Sanctum at z -7500. Borders wander and blend over several hundr
 | 10.5 to 13 | Dunes | Long smooth ridges, few rock islands | Almost no climbing; time the Arbiter's gaze, use the lee sides | A half-buried ring of rock, 150m in radius, at x 180, z -4150 |
 | 13 to 15 | Crater | Terraces down to the Sanctum behind a broken rim wall | Find a gap or climb the rim, then the final descent | The rim itself, 1450m from the Sanctum, with seven gaps |
 
-The final run is meant to be barely winnable. The last cover is three table rocks 315m out (`CRATER.COVERS`), then open ground up to the pylons. Simulated with the real player and Arbiter code: hooking along the ground with 0.4s to aim wins 27% from those rocks, 0.8s wins 1%, and running never wins. Moving the rocks 15m closer gives about 46%, 15m further about 4%. The laser of t27 was left out.
+The final run is meant to be barely winnable. The last cover is three table rocks 315m out (`CRATER.COVERS`), then open ground up to the pylons. Simulated with the real player and Arbiter code: hooking along the ground with 0.4s to aim wins 27% from those rocks, 0.8s wins 1%, and running never wins. Moving the rocks 15m closer gives about 46%, 15m further about 4%. That is with the crater's towers switched off. With all of them firing it is 6%; switching off t36, t41, t27 and t40, in that order, gives 12, 20, 25 and 28%. So the player climbs towers first, or gambles (the simulated player does not dodge).
 
 ## Other content
 
-- Towers: about 22 (28 over 20 km is 1.4 per km; 22 over 15 km is 1.5), placed per region where the whole ramp is walkable. Replaces the six that cannot be walked.
+- Towers: 36, denser towards the Arbiter (6 in the first 5 km, 9 in and around the crater), placed per region where the whole ramp is walkable. Replaces the six that cannot be walked.
 - Pits: shafts get a climbable side built into their shape. `KNOWN_PITS` goes to 0, checked on more squares than the default 60.
 - Hook: 60m, and the rock decides where it holds. It breaks out of canyon rock and sand, so canyons are climbed and dunes walked; the spires and arches hold it. Replaces the idea of a limited item.
 

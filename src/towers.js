@@ -2,6 +2,7 @@ import * as THREE from 'three/webgpu';
 import {
   attribute, cameraProjectionMatrix, clamp, cross, dot, float, max, normalize, normalView, positionViewDirection, pow, smoothstep, uniform, varying, vec4,
 } from 'three/tsl';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { rockAlong, rockBetween } from './collision.js';
 import { findTopSurfaceY } from './volumetricWorld.js';
 
@@ -38,6 +39,21 @@ const TOWER_LAYOUT = [
   { id: 't24', x: 240, z: -4600 },
   { id: 't26', x: 620, z: -5830 },
   { id: 't27', x: -430, z: -6560 },
+  // Denser towards the Arbiter: the sand, then the gaps in the rim and the crater floor
+  { id: 't28', x: 561, z: -883 },
+  { id: 't29', x: -1239, z: -803 },
+  { id: 't30', x: -147, z: -3885 },
+  { id: 't31', x: -709, z: -3582 },
+  { id: 't32', x: 1263, z: -4070 },
+  { id: 't33', x: -686, z: -4259 },
+  { id: 't34', x: 1056, z: -5423 },
+  { id: 't35', x: -718, z: -6190 },
+  { id: 't36', x: 19, z: -6593 },
+  { id: 't37', x: 1381, z: -6953 },
+  { id: 't38', x: -1448, z: -7297 },
+  { id: 't39', x: 1313, z: -8269 },
+  { id: 't40', x: -838, z: -6889 },
+  { id: 't41', x: 755, z: -6851 },
 ];
 
 // A beam is a ribbon turned towards the camera. Beams are aimed at the player's eyes, so a plain cylinder would fill
@@ -150,8 +166,6 @@ export class LaserTowerManager {
     const topDeckGeo = new THREE.BoxGeometry(coreHalf * 2 + 0.8, 1.4, coreHalf * 2 + 0.8);
     const landingGeo = new THREE.BoxGeometry(rampWidth + 0.8, 1.2, rampWidth + 0.8);
     const rampGeo = new THREE.BoxGeometry(rampLen + 0.6, 1.1, rampWidth + 0.6);
-    const railGeo = new THREE.BoxGeometry(rampLen + 0.2, 0.16, 0.16);
-    const postGeo = new THREE.BoxGeometry(0.14, 1.15, 0.14);
     const topBridgeGeo = new THREE.BoxGeometry(rampWidth + 2.0, 1.4, rampWidth + 2.0);
     const entryRampGeo = new THREE.BoxGeometry(entryLen, 2.0, rampWidth + 0.8);
     const entryMarkerGeo = new THREE.OctahedronGeometry(0.9, 0);
@@ -172,32 +186,23 @@ export class LaserTowerManager {
       { x: -R, z: 0, rotY: -Math.PI / 2, landX: -R, landZ: R },  // Flight 3 (West):  NW -> SW Top
     ];
 
-    for (let i = 0; i < TOWER_LAYOUT.length; i++) {
-      const cfg = TOWER_LAYOUT[i];
-      const baseY = findTopSurfaceY(cfg.x, cfg.z) - 0.5;
-
-      const group = new THREE.Group();
-      group.position.set(cfg.x, baseY, cfg.z);
-
+    // The solid parts are the same on every tower, so they are built once and merged into one mesh per material
+    const solidParts = new THREE.Group();
+    {
+      const group = solidParts;
       // 1. Solid central tower shaft (14m x 14m)
       const shaft = new THREE.Mesh(shaftGeo, towerMat);
       shaft.position.y = height * 0.5 - 6.5;
-      shaft.castShadow = true;
-      shaft.receiveShadow = true;
       group.add(shaft);
 
       // 2. Top lookout platform
       const topDeck = new THREE.Mesh(topDeckGeo, platformMat);
       topDeck.position.y = height - 0.7;
-      topDeck.castShadow = true;
-      topDeck.receiveShadow = true;
       group.add(topDeck);
 
       // 3. Clean, non-overlapping 4-sided Exterior Spiral Ramp
       const startLanding = new THREE.Mesh(landingGeo, platformMat);
       startLanding.position.set(-R, -0.6, R);
-      startLanding.castShadow = true;
-      startLanding.receiveShadow = true;
       group.add(startLanding);
 
       for (let s = 0; s < 4; s++) {
@@ -209,46 +214,16 @@ export class LaserTowerManager {
         ramp.rotation.order = 'YXZ';
         ramp.rotation.y = sd.rotY;
         ramp.rotation.z = rampSlopeAngle;
-        ramp.castShadow = true;
-        ramp.receiveShadow = true;
-        group.add(ramp);
-
-        const rail = new THREE.Mesh(railGeo, towerMat);
-        const railOut = rampWidth * 0.48;
-        const railDirX = Math.sin(sd.rotY);
-        const railDirZ = Math.cos(sd.rotY);
-        rail.position.set(
-          sd.x + railDirX * railOut,
-          segBaseY + rampRise * 0.5 + 0.95,
-          sd.z + railDirZ * railOut
-        );
-        rail.rotation.order = 'YXZ';
-        rail.rotation.y = sd.rotY;
-        rail.rotation.z = rampSlopeAngle;
-        group.add(rail);
-
-        for (let p = -1; p <= 1; p++) {
-          const along = p * (rampRun * 0.32);
-          const postX = sd.x + Math.cos(sd.rotY) * along + railDirX * railOut;
-          const postZ = sd.z - Math.sin(sd.rotY) * along + railDirZ * railOut;
-          const postY = segBaseY + rampRise * (0.5 + p * 0.32) + 0.45;
-          const post = new THREE.Mesh(postGeo, towerMat);
-          post.position.set(postX, postY, postZ);
-          group.add(post);
-        }
+            group.add(ramp);
 
         const landing = new THREE.Mesh(landingGeo, platformMat);
         landing.position.set(sd.landX, segBaseY + rampRise - 0.64, sd.landZ); // Just below the decks it overlaps
-        landing.castShadow = true;
-        landing.receiveShadow = true;
-        group.add(landing);
+            group.add(landing);
       }
 
       const topBridge = new THREE.Mesh(topBridgeGeo, platformMat);
       // Beside the last landing, clear of the last flight: over the flight it is a step nobody can walk up
       topBridge.position.set(-coreHalf + 3.2, height - 0.72, R - 0.5);
-      topBridge.castShadow = true;
-      topBridge.receiveShadow = true;
       group.add(topBridge);
 
       const entryRamp = new THREE.Mesh(entryRampGeo, rampMat);
@@ -258,9 +233,26 @@ export class LaserTowerManager {
         R
       );
       entryRamp.rotation.z = entrySlope;
-      entryRamp.castShadow = true;
-      entryRamp.receiveShadow = true;
       group.add(entryRamp);
+    }
+    const solids = [towerMat, rampMat, platformMat].map((material) => {
+      const parts = solidParts.children.filter((mesh) => mesh.material === material);
+      return { material, geometry: mergeGeometries(parts.map((mesh) => { mesh.updateMatrix(); return mesh.geometry.clone().applyMatrix4(mesh.matrix); })) };
+    });
+
+    for (let i = 0; i < TOWER_LAYOUT.length; i++) {
+      const cfg = TOWER_LAYOUT[i];
+      const baseY = findTopSurfaceY(cfg.x, cfg.z) - 0.5;
+
+      const group = new THREE.Group();
+      group.position.set(cfg.x, baseY, cfg.z);
+      const solidMeshes = solids.map(({ geometry, material }) => {
+        const mesh = new THREE.Mesh(geometry, material);
+        mesh.castShadow = mesh.receiveShadow = true;
+        mesh.matrixAutoUpdate = false;
+        group.add(mesh);
+        return mesh;
+      });
 
       const entryMarker = new THREE.Mesh(entryMarkerGeo, entryMarkerMat);
       entryMarker.position.set(-R - 3.5, 1.8, R + rampWidth * 0.5 + 0.5);
@@ -308,15 +300,7 @@ export class LaserTowerManager {
       group.updateMatrixWorld(true);
 
       // Register tower meshes spatially (only checked for collision when player is within 55m!)
-      const meshesToIndex = [];
-      group.traverse((child) => {
-        if (child.isMesh && child !== coreMesh && child !== antenna && child !== entryMarker) {
-          child.matrixAutoUpdate = false;
-          child.updateMatrix();
-          meshesToIndex.push(child);
-        }
-      });
-      this.world.registerExtraSolids(meshesToIndex, cfg.x, cfg.z, 55);
+      this.world.registerExtraSolids(solidMeshes, cfg.x, cfg.z, 55);
 
       this.towers.push({
         id: cfg.id,
