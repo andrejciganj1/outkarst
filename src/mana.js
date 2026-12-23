@@ -95,7 +95,8 @@ export class ManaField {
     return this.picked.map((orb) => orb.id);
   }
 
-  loadSaveState(ids = []) {
+  // Saves from before there was mana had climbing and the hook, and may stand where those are needed
+  loadSaveState(ids = MANA_SITES.slice(0, MANA_FOR_HOOK).map((site) => site.id)) {
     this.picked = [...new Set(ids)].map((id) => this.orbs.find((orb) => orb.id === id)).filter(Boolean); // In order
     for (const orb of this.orbs) orb.taken = this.picked.includes(orb);
     this._apply();

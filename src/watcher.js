@@ -160,6 +160,7 @@ export class Watcher {
     this.apertureGroup.add(this.beamCore);
 
     this.burning = new BurningGround(this.scene);
+    this._lockCalled = -Infinity;
     this.menace = 0; // 0..1: how close the burning beam is, whether or not the player is hidden. Drives sound and shaking
     this.alarm = 0;
 
@@ -378,7 +379,11 @@ export class Watcher {
     const inDirectBeam = this.isExposed && this.angleToPlayer < BEAM_CATCH_ANGLE;
 
     if (inDirectBeam) {
-      if (this.state !== 'LOCKED' && callbacks?.onLock) callbacks.onLock();
+      // Not again for every pillar the player runs behind
+      if (this.state !== 'LOCKED' && elapsed - this._lockCalled > 2.5) {
+        this._lockCalled = elapsed;
+        callbacks?.onLock?.();
+      }
       this.state = 'LOCKED';
       this.exposure = 1;
       this.lockProgress = Math.min(1, this.lockProgress + dt * 1.8);

@@ -6,6 +6,7 @@ const SHOT_SPEED = 520; // Metres per second. Only for show: the pull starts at 
 const REEL_TIME = 0.2;
 const STOW_TIME = 0.25; // The launcher drops out of view after the rope is in
 const HAND = new THREE.Vector3(0.36, -0.3, -0.72); // Launcher, seen from the camera
+const LAUNCHER_SIZE = 0.62;
 const MUZZLE = 0.12;
 const SEGMENTS = 40, SIDES = 6;
 const BITS = 18; // Sparks first, then chips of rock
@@ -94,7 +95,6 @@ export class Hook {
     this.reel = part(this.launcher, new THREE.CylinderGeometry(0.055, 0.055, 0.05, 8), steel, -0.055, 0.01, 0.09);
     this.reel.rotation.z = along;
     part(this.launcher, new THREE.BoxGeometry(0.045, 0.16, 0.055), dark, 0, -0.1, 0.13, 0.3);
-    this.launcher.scale.setScalar(0.62);
     scene.add(this.launcher);
 
     this.flash = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -155,6 +155,7 @@ export class Hook {
 
   release() {
     if (this.state === 'stowed' || this.state === 'reeling') return;
+    if (this.state === 'flying' && this.flight < 0) return this.reset(); // Let go before it was ever drawn
     this._from.copy(this.tip);
     this._enter('reeling');
   }
@@ -181,6 +182,7 @@ export class Hook {
       const all = [this.rope, this.claw, this.launcher, this.flash, this.bitMesh];
       for (const object of all) object.visible = this.warmUp > 0;
       for (const object of all) object.scale.setScalar(this.warmUp > 0 ? 1e-6 : 1);
+      this.launcher.scale.multiplyScalar(LAUNCHER_SIZE);
       if (this.warmUp > 0 || this.state === 'stowed') return;
     }
     this.age += dt;

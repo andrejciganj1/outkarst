@@ -228,7 +228,7 @@ function refreshSaveButtons() {
   }
 }
 
-function saveProgress(label = 'PROGRESS SAVED') {
+function saveProgress(label = 'PROGRESS SAVED', quiet = false) {
   const distLeft = Math.max(
     0,
     Math.hypot(player.position.x - SANCTUM_POS.x, player.position.z - SANCTUM_POS.z)
@@ -247,7 +247,7 @@ function saveProgress(label = 'PROGRESS SAVED') {
     localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
     lastAutoSavePos.copy(player.position);
     refreshSaveButtons();
-    showSaveToast(`${label} — ${formatDistance(distLeft)}`);
+    if (!quiet) showSaveToast(`${label} — ${formatDistance(distLeft)}`);
   } catch {
     showSaveToast('SAVE FAILED');
   }
@@ -714,7 +714,7 @@ function animate(frameTime = performance.now()) {
       watcher.state === 'PATROL' &&
       player.position.distanceTo(lastAutoSavePos) >= 220
     ) {
-      saveProgress('CHECKPOINT SAVED');
+      saveProgress('CHECKPOINT SAVED', !saveToast.classList.contains('hidden')); // An unlock message matters more
     }
 
     // Check victory condition: entering the sheltered Sanctum beneath the Spire!
@@ -796,6 +796,8 @@ async function bootGame() {
   await nextFrame();
   laserTowers = new LaserTowerManager(scene, world);
   player = new Player(camera, world, scene, DEBUG_SPAWN);
+  laserTowers.update(0, 0, player); // Poses and lights them for the title screen...
+  laserTowers.reset(); // ...without having aimed at anyone
   mana = new ManaField(scene, player);
   if (DEBUG_SPAWN?.manaCount > 0) {
     mana.loadSaveState(MANA_SITES.slice(0, DEBUG_SPAWN.manaCount).map((site) => site.id));

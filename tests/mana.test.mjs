@@ -48,6 +48,12 @@ test('collecting mana raises the stamina bar up to a full one, and is saved', ()
   assert.equal(player.maxStamina, 1);
 });
 
+test('a save from before mana keeps climbing and the hook', () => {
+  const player = { position: new THREE.Vector3(), stamina: 1, maxStamina: 1 };
+  new ManaField(new THREE.Scene(), player).loadSaveState(undefined);
+  assert.ok(player.canClimb && player.canHook);
+});
+
 test('the pointer sits on what is in view and at the edge otherwise', () => {
   const camera = new THREE.PerspectiveCamera(64, 16 / 9, 0.1, 100); // Looks along -z
   camera.updateMatrixWorld();

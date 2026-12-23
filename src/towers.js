@@ -515,7 +515,8 @@ export class LaserTowerManager {
       t.timer = 0;
       t.beamMesh.visible = false;
       t.impactMesh.visible = false;
-      t.eyeSet = false; // Take the new pose at once
+      t.eyeSet = t.crown.started = false; // Take the new pose at once
+      t.clench = t.alarm = 0;
     }
   }
 
