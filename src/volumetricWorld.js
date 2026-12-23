@@ -10,6 +10,7 @@ import {
 } from 'three/tsl';
 import { GPUClipmapTerrain } from './gpuTerrain.js';
 import { createTerrainMaterial } from './terrainMaterial.js';
+import { addHaze } from './haze.js';
 import { CollisionCache } from './collision.js';
 import {
   WORLD_HALF_X,
@@ -110,6 +111,7 @@ export function buildVolumetricWorld(scene, renderer) {
       flatShading: true,
       side: THREE.FrontSide,
     });
+    addHaze(macroMat);
     macroMat.positionNode = vec3(positionLocal.x, morphedY, positionLocal.z);
 
     const macroMesh = new THREE.Mesh(macroGeo, macroMat);
@@ -126,9 +128,9 @@ export function buildVolumetricWorld(scene, renderer) {
   // 4. Fluorescent Green Subterranean Crystals (1 InstancedMesh = 255 shards!) + 3 Pooled Green PointLights
   const crystalLightAnchors = [];
   const greenCrystalMat = new THREE.MeshStandardMaterial({
-    color: 0x4dff88,
-    emissive: 0x1ee85c,
-    emissiveIntensity: 2.1,
+    color: 0x06180c, // Dark: its own light stands right next to it and would bleach it
+    emissive: 0x17b04c,
+    emissiveIntensity: 0.5,
     roughness: 0.18,
     flatShading: true,
   });
@@ -168,8 +170,8 @@ export function buildVolumetricWorld(scene, renderer) {
       floorY = findTopSurfaceY(cx, cz);
     }
     for (let k = 0; k < 3; k++) {
-      // ConeGeometry height=4.2 (half=2.1) -> center at floorY + 1.1 embeds base ~1.0m cleanly into rock!
-      _instDummy.position.set(cx + (k - 1) * 0.85, floorY + 1.1, cz + (k === 1 ? 0.45 : -0.25));
+      // ConeGeometry height=4.2 (half=2.1) -> center at floorY + 0.6 embeds base ~1.5m cleanly into rock!
+      _instDummy.position.set(cx + (k - 1) * 0.85, floorY + 0.6, cz + (k === 1 ? 0.45 : -0.25));
       _instDummy.rotation.set((k - 1) * 0.26, k * 1.1, (1 - k) * 0.22);
       _instDummy.scale.set(1, 1, 1);
       _instDummy.updateMatrix();
@@ -190,7 +192,6 @@ export function buildVolumetricWorld(scene, renderer) {
 
   // 5. Instanced Speed Surge Buffs (beyond the Arbiter's reach)
   const speedBuffs = [];
-  const mapFeatures = { buffs: [] };
 
   const speedBuffMat = new THREE.MeshStandardMaterial({
     color: 0xffe46b,
@@ -200,7 +201,7 @@ export function buildVolumetricWorld(scene, renderer) {
     flatShading: true,
   });
   const sharedBuffGeo = new THREE.OctahedronGeometry(1.6, 0);
-  const BUFF_COUNT = 36;
+  const BUFF_COUNT = 90;
   const buffInstMesh = new THREE.InstancedMesh(sharedBuffGeo, speedBuffMat, BUFF_COUNT);
   buffInstMesh.frustumCulled = false;
 
@@ -214,22 +215,21 @@ export function buildVolumetricWorld(scene, renderer) {
     _instDummy.updateMatrix();
     buffInstMesh.setMatrixAt(i, _instDummy.matrix);
     speedBuffs.push({ index: i, x: bx, baseY: by + 2.2, z: bz, cooldown: 0, hiddenOnGpu: false, phase: rng() * Math.PI * 2 });
-    mapFeatures.buffs.push({ x: bx, z: bz });
   }
   buffInstMesh.instanceMatrix.needsUpdate = true;
   scene.add(buffInstMesh);
 
-  // 6. THE SANCTUM & INVERTED OBSIDIAN PYLON
+  // 6. THE SANCTUM: six pylons and an altar, right beneath the Arbiter
   const sanctumGroup = new THREE.Group();
   const baseGroundY = getMacroElevation(SANCTUM_POS.x, SANCTUM_POS.z) + 10;
   sanctumGroup.position.set(SANCTUM_POS.x, baseGroundY, SANCTUM_POS.z);
 
-  const obsidianMat = new THREE.MeshStandardMaterial({
+  const obsidianMat = addHaze(new THREE.MeshStandardNodeMaterial({
     color: 0x151722,
     roughness: 0.45,
     metalness: 0.48,
     flatShading: true,
-  });
+  }));
 
   const sanctumPylons = [];
   const pylonGeo = new THREE.BoxGeometry(18, 120, 18);
@@ -244,11 +244,6 @@ export function buildVolumetricWorld(scene, renderer) {
     sanctumPylons.push(pMesh);
   }
   extraSolidGroups.push({ meshes: sanctumPylons, x: SANCTUM_POS.x, z: SANCTUM_POS.z, radius: 90, radiusSq: 90 * 90 });
-
-  const invertedPyramid = new THREE.Mesh(new THREE.ConeGeometry(160, 1250, 4), obsidianMat);
-  invertedPyramid.rotation.x = Math.PI;
-  invertedPyramid.position.y = 920;
-  sanctumGroup.add(invertedPyramid);
 
   const altar = new THREE.Mesh(
     new THREE.OctahedronGeometry(5.0, 0),
@@ -280,10 +275,10 @@ export function buildVolumetricWorld(scene, renderer) {
   const _bestCrystalA = [null, null, null];
 
   return {
+    terrainMat,
     gpuTerrain,
     collision,
     speedBuffs,
-    mapFeatures,
     altar,
     sanctumLight,
     registerExtraSolids(meshes, x = 0, z = 0, radius = 65) {
@@ -326,7 +321,6 @@ export function buildVolumetricWorld(scene, renderer) {
       altar.rotation.y = elapsed * 0.7;
       altar.position.y = 6.5 + Math.sin(elapsed * 2.1) * 0.65;
       sanctumLight.intensity = 130 + Math.sin(elapsed * 3.0) * 18;
-      invertedPyramid.rotation.y = elapsed * 0.04;
 
       if (playerPos) {
         const px = playerPos.x;

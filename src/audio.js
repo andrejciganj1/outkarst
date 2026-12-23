@@ -28,7 +28,12 @@ export class DreadAudio {
     this.ctx = new AudioCtx();
     this.master = this.ctx.createGain();
     this.master.gain.value = 0.55;
-    this.master.connect(this.ctx.destination);
+    const limiter = this.ctx.createDynamicsCompressor(); // Many loud things can happen at once
+    limiter.threshold.value = -16;
+    limiter.ratio.value = 12;
+    limiter.attack.value = 0.004;
+    this.master.connect(limiter);
+    limiter.connect(this.ctx.destination);
 
     // 1. Deep colossal ambient sub-drone (38Hz + 57Hz)
     this.droneGain = this.ctx.createGain();
@@ -91,6 +96,30 @@ export class DreadAudio {
     beamFilter.connect(this.beamGain);
     this.beamGain.connect(this.master);
     this.beamOsc.start();
+
+    // 4. The Arbiter up close: a rumble in the ground, the roar of the burning beam, and stone grinding as its spikes turn
+    const noiseLayer = (type, frequency, q) => {
+      const source = this.ctx.createBufferSource();
+      source.buffer = noiseBuf;
+      source.loop = true;
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.value = frequency;
+      filter.Q.value = q;
+      const gain = this.ctx.createGain();
+      gain.gain.value = 0;
+      source.connect(filter);
+      filter.connect(gain);
+      gain.connect(this.master);
+      source.start(0, Math.random() * 2);
+      return { filter, gain };
+    };
+    this.rumble = noiseLayer('lowpass', 62, 3);
+    this.roar = noiseLayer('bandpass', 420, 0.8);
+    this.grind = noiseLayer('bandpass', 190, 9);
+    this.groanTimer = 12;
+    this.thunderTimer = 5;
+    this.clapWait = 0;
 
     this.initialized = true;
   }
@@ -179,6 +208,7 @@ export class DreadAudio {
    */
   playWatcherAlert() {
     if (!this.initialized || !this.ctx) return;
+    this.playThunder(0.75, 0.7);
     const now = this.ctx.currentTime;
 
     const filter = this.ctx.createBiquadFilter();
@@ -203,6 +233,89 @@ export class DreadAudio {
       osc.connect(filter);
       osc.start(now);
       osc.stop(now + 2.65);
+    }
+  }
+
+  // The crown slams shut around the beam: the player is found
+  playLock() {
+    if (!this.initialized || !this.ctx) return;
+    this.playThunder(0.7, 1);
+    const now = this.ctx.currentTime;
+    for (const [freq, level, length] of [[36, 0.6, 1.4], [147, 0.16, 0.9], [233, 0.12, 0.7], [391, 0.07, 0.5]]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = freq < 100 ? 'sine' : 'square';
+      osc.frequency.setValueAtTime(freq * 1.5, now);
+      osc.frequency.exponentialRampToValueAtTime(freq, now + 0.07);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(level, now);
+      g.gain.exponentialRampToValueAtTime(0.001, now + length);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + length + 0.05);
+    }
+  }
+
+  // level: loudness; crack: 0 for a far roll, 1 for a clap right overhead
+  playThunder(level, crack) {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime + 0.02;
+    const length = 3.5 + Math.random() * 2.5;
+    // Uneven rolls that die away, after the clap
+    const curve = new Float32Array(64);
+    let roll = 0.6;
+    for (let i = 0; i < 64; i++) {
+      const t = i / 63;
+      roll += (Math.random() - roll) * 0.45;
+      const clap = crack * Math.exp(-t * 26) * 0.85;
+      curve[i] = level * (clap + Math.min(1, t * (6 + 40 * crack)) * roll * (1 - t) ** 1.7);
+    }
+    curve[0] = curve[63] = 0;
+    for (const [type, from, to, gain] of [['lowpass', 170 + 1500 * crack * crack, 70, 3.2], ['bandpass', 95, 48, 5]]) {
+      const source = this.ctx.createBufferSource();
+      source.buffer = this.noiseBuf;
+      source.loop = true;
+      source.playbackRate.value = 0.55 + Math.random() * 0.2; // Lower and coarser than the wind
+      const filter = this.ctx.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.setValueAtTime(from, now);
+      filter.frequency.exponentialRampToValueAtTime(to, now + length * 0.5);
+      const boost = this.ctx.createGain();
+      boost.gain.value = gain;
+      const g = this.ctx.createGain();
+      g.gain.value = 0;
+      g.gain.setValueCurveAtTime(curve, now, length);
+      source.connect(filter);
+      filter.connect(boost);
+      boost.connect(g);
+      g.connect(this.master);
+      source.start(now, Math.random() * 2);
+      source.stop(now + length + 0.05);
+    }
+  }
+
+  // Far away and slow, like something enormous shifting its weight
+  playGroan(level) {
+    const now = this.ctx.currentTime;
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = 150;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.001, now);
+    g.gain.linearRampToValueAtTime(level, now + 1.6);
+    g.gain.exponentialRampToValueAtTime(0.001, now + 5.5);
+    filter.connect(g);
+    g.connect(this.master);
+    const base = 30 + Math.random() * 9;
+    for (const ratio of [1, 1.06, 2.02]) {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sawtooth';
+      osc.frequency.setValueAtTime(base * ratio, now);
+      osc.frequency.linearRampToValueAtTime(base * ratio * 1.2, now + 1.8);
+      osc.frequency.linearRampToValueAtTime(base * ratio * 0.75, now + 5.5);
+      osc.connect(filter);
+      osc.start(now);
+      osc.stop(now + 5.6);
     }
   }
 
@@ -311,6 +424,25 @@ export class DreadAudio {
     }
   }
 
+  // A bell with a long tail
+  playMana() {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime;
+    [[220, 0.16], [440, 0.12], [662, 0.09], [1108, 0.05], [1762, 0.03]].forEach(([freq, level], i) => {
+      const osc = this.ctx.createOscillator();
+      osc.type = 'sine';
+      osc.frequency.setValueAtTime(freq, now);
+      const g = this.ctx.createGain();
+      g.gain.setValueAtTime(0.001, now);
+      g.gain.linearRampToValueAtTime(level, now + 0.02 + i * 0.05);
+      g.gain.exponentialRampToValueAtTime(0.001, now + 2.6 - i * 0.35);
+      osc.connect(g);
+      g.connect(this.master);
+      osc.start(now);
+      osc.stop(now + 2.7);
+    });
+  }
+
   playSpeedBoost() {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
@@ -409,7 +541,7 @@ export class DreadAudio {
     const now = this.ctx.currentTime;
 
     if (!isPlaying) {
-      this.beamGain.gain.setTargetAtTime(0, now, 0.2);
+      for (const g of [this.beamGain, this.rumble.gain, this.roar.gain, this.grind.gain]) g.gain.setTargetAtTime(0, now, 0.2);
       return;
     }
 
@@ -419,12 +551,38 @@ export class DreadAudio {
     this.beamGain.gain.setTargetAtTime(targetBeamVol, now, 0.1);
     this.beamOsc.frequency.setTargetAtTime(86 + prox * 65, now, 0.1);
 
+    const { menace } = watcher;
+    this.rumble.gain.gain.setTargetAtTime(menace * 6, now, 0.15);
+    this.roar.gain.gain.setTargetAtTime(menace ** 3 * (watcher.state === 'LOCKED' ? 1.9 : 1.4), now, 0.12);
+    this.roar.filter.frequency.setTargetAtTime(260 + 520 * menace, now, 0.2);
+    const closeness = watcher.inReach ? 0.35 + 0.65 * Math.max(menace, watcher.exposure) : 0;
+    this.grind.gain.gain.setTargetAtTime(watcher.crown.motion * closeness * 9, now, 0.1);
+    this.grind.filter.frequency.setTargetAtTime(150 + 130 * watcher.crown.motion, now, 0.1);
+    this.groanTimer -= dt;
+    if (this.groanTimer <= 0) {
+      this.groanTimer = 22 + Math.random() * 26;
+      this.playGroan(watcher.inReach ? 0.2 : 0.08);
+    }
+
+    // Thunder rolls around the Arbiter all the time, and claps when the beam comes close
+    this.clapWait = Math.max(0, this.clapWait - dt);
+    if (menace > 0.45 && this.clapWait === 0) {
+      this.clapWait = 5 + Math.random() * 3;
+      this.playThunder(0.55 + 0.35 * menace, 0.5 + 0.5 * menace);
+    }
+    this.thunderTimer -= dt;
+    if (this.thunderTimer <= 0) {
+      this.thunderTimer = (watcher.inReach ? 8 : 18) + Math.random() * 12;
+      this.playThunder(watcher.inReach ? 0.4 + 0.3 * menace : 0.2, 0.12 * Math.random());
+    }
+
     // Heartbeat intensity based on exposure & danger state
     const dread = Math.max(
       watcher.exposure,
       watcher.state === 'TURNING' ? 0.72 : 0,
       watcher.state === 'LOCKED' ? 1.0 : 0,
-      prox * 0.65
+      prox * 0.65,
+      menace * 0.8
     );
 
     if (dread > 0.18) {

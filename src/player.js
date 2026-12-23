@@ -7,6 +7,7 @@ import {
   WORLD_HALF_X,
 } from './volumetricWorld.js';
 import { Climber } from './climbing.js';
+import { flightTime, Hook } from './hook.js';
 import { HookSlip } from './hookSlip.js';
 import { ClimbingPicks } from './picks.js';
 import { softGround } from './terrainMath.js';
@@ -42,17 +43,14 @@ export class Player {
       return new THREE.Vector3(Math.cos(a), 0, Math.sin(a));
     });
     this._rayOrigin = new THREE.Vector3();
-    this._leanDir = new THREE.Vector3();
     this._visPt = new THREE.Vector3();
     this._hitNormal = new THREE.Vector3();
     this._euler = new THREE.Euler(0, 0, 0, 'YXZ');
     this._downDir = new THREE.Vector3(0, -1, 0);
     this._upDir = new THREE.Vector3(0, 1, 0);
     this._lookDir = new THREE.Vector3();
-    this._grappleHandPos = new THREE.Vector3();
     this._grappleTargetTmp = new THREE.Vector3();
     this._grappleVec = new THREE.Vector3();
-    this._grappleUp = new THREE.Vector3(0, 1, 0);
 
     // Grappling Hook state & 3D tether visuals
     this.isGrappling = false;
@@ -63,19 +61,7 @@ export class Player {
     this.hookSlip = new HookSlip(scene);
     this._grappleScanTick = 0;
 
-    const ropeGeo = new THREE.CylinderGeometry(0.036, 0.036, 1, 6, 1, true);
-    const ropeMat = new THREE.MeshBasicMaterial({ color: 0x7ce8ff });
-    this.grappleRopeMesh = new THREE.Mesh(ropeGeo, ropeMat);
-    this.grappleRopeMesh.visible = false;
-    this.grappleRopeMesh.frustumCulled = false;
-    scene.add(this.grappleRopeMesh);
-
-    const pitonGeo = new THREE.OctahedronGeometry(0.28, 0);
-    const pitonMat = new THREE.MeshBasicMaterial({ color: 0xc2f6ff });
-    this.grapplePitonMesh = new THREE.Mesh(pitonGeo, pitonMat);
-    this.grapplePitonMesh.visible = false;
-    this.grapplePitonMesh.frustumCulled = false;
-    scene.add(this.grapplePitonMesh);
+    this.hook = new Hook(scene);
 
     this.position = new THREE.Vector3();
     this.velocity = new THREE.Vector3();
@@ -83,9 +69,10 @@ export class Player {
     this.pitch = 0.08;
 
     this.eyeHeight = STAND_EYE_HEIGHT;
-    this.lean = 0;
-    this.leanOffset = new THREE.Vector3();
-    this.stamina = 1.0;
+    this.canClimb = this.canHook = true; // Also unlocked by mana
+    this.wallRefused = false; // Walked at a wall before climbing is unlocked
+    this.maxStamina = 1; // Set by the mana collected (mana.js)
+    this.stamina = this.maxStamina;
     this.staminaExhausted = false;
     this.speedBoostTimer = 0;
     this.isGrounded = true;
@@ -113,12 +100,12 @@ export class Player {
       sprint: false,
       crouch: false,
       jump: false,
-      leanLeft: false,
-      leanRight: false,
     };
 
     this.climber = new Climber(this);
     this.picks = new ClimbingPicks(scene);
+    this.tremor = 0; // 0..1: the ground shakes when the Arbiter's beam is close
+    this._tremorTime = 0;
     this._jolt = 0; // Camera kick from a pick hitting rock, 1 fading to 0
     this._joltSide = 1;
     this._offWall = false;
@@ -140,8 +127,6 @@ export class Player {
         case 'ShiftLeft': case 'ShiftRight': this.keys.sprint = true; break;
         case 'KeyC': case 'ControlLeft': case 'ControlRight': this.keys.crouch = true; break;
         case 'Space': this.keys.jump = true; break;
-        case 'KeyQ': this.keys.leanLeft = true; break;
-        case 'KeyE': this.keys.leanRight = true; break;
         case 'KeyL': if (!e.repeat) this.toggleFlashlight(); break;
       }
     });
@@ -162,8 +147,6 @@ export class Player {
         case 'ShiftLeft': case 'ShiftRight': this.keys.sprint = false; break;
         case 'KeyC': case 'ControlLeft': case 'ControlRight': this.keys.crouch = false; break;
         case 'Space': this.keys.jump = false; break;
-        case 'KeyQ': this.keys.leanLeft = false; break;
-        case 'KeyE': this.keys.leanRight = false; break;
       }
     });
 
@@ -194,9 +177,7 @@ export class Player {
     this.yaw = hasCustom && Number.isFinite(customSpawn.yaw) ? customSpawn.yaw : 0;
     this.pitch = hasCustom && Number.isFinite(customSpawn.pitch) ? customSpawn.pitch : 0.06;
     this.eyeHeight = STAND_EYE_HEIGHT;
-    this.lean = 0;
-    this.leanOffset.set(0, 0, 0);
-    this.stamina = 1.0;
+    this.stamina = this.maxStamina;
     this.staminaExhausted = false;
     this.speedBoostTimer = 0;
     this.isGrounded = true;
@@ -208,7 +189,8 @@ export class Player {
     this.bobPhase = 0;
     this.stepAccum = 0;
     this.releaseGrapple(false);
-    this._endSlip();
+    this.hookSlip.stop();
+    this.hook.reset();
     this.grappleCooldown = 0;
     this.climber.reset();
     this.picks.reset();
@@ -286,26 +268,23 @@ export class Player {
     return (hits[0].object.isTerrain && softGround(outPoint.x, outPoint.y, outPoint.z)) || 'holds';
   }
 
-  // Returns 'holds', 'rock' or 'sand' (it hit, but broke out) or null
+  // Returns 'holds', 'rock' or 'sand' (it hit, but broke out), 'locked' or null
   fireGrapple() {
+    if (!this.canHook) return 'locked';
     if (this.grappleCooldown > 0 || this.isGrappling || this.staminaExhausted) return null;
     const target = this._findGrappleTarget(this.grappleAnchor);
     if (!target) return null;
     if (target !== 'holds') {
       this.grappleCooldown = GRAPPLE_SLIP_COOLDOWN;
-      this.hookSlip.start(this.grappleAnchor, this.camera.position, target);
-      this.grapplePitonMesh.visible = true;
-      this.grappleRopeMesh.visible = true;
-      this._updateGrappleVisual();
+      this.hookSlip.start(this.grappleAnchor, this.camera.position, target, flightTime(this.camera.position.distanceTo(this.grappleAnchor)));
+      this.hook.fire(this.grappleAnchor, true);
       return target;
     }
     this.hookSlip.stop();
     this.climber.release();
     this.isGrappling = true;
     this.isGrounded = false;
-    this.grapplePitonMesh.visible = true;
-    this.grappleRopeMesh.visible = true;
-    this._updateGrappleVisual();
+    this.hook.fire(this.grappleAnchor, false);
     return target;
   }
 
@@ -313,8 +292,7 @@ export class Player {
     if (!this.isGrappling) return false;
     this.isGrappling = false;
     this.grappleCooldown = GRAPPLE_COOLDOWN;
-    this.grappleRopeMesh.visible = false;
-    this.grapplePitonMesh.visible = false;
+    this.hook.release();
     if (withVault) {
       // Crisp upward ledge-vault boost when releasing near a cliff edge!
       this.velocity.y = Math.max(this.velocity.y, 9.2);
@@ -322,34 +300,9 @@ export class Player {
     return true;
   }
 
-  _endSlip() {
-    this.hookSlip.stop();
-    this.grappleRopeMesh.visible = this.grapplePitonMesh.visible = this.isGrappling;
-  }
-
-  _updateGrappleVisual() {
-    if (!this.isGrappling && !this.hookSlip.active) return;
-    const end = this.isGrappling ? this.grappleAnchor : this.hookSlip.point;
-    this.grapplePitonMesh.position.copy(end);
-    // Anchor rope start at lower-right of camera view (hip/wrist launcher)
-    const rightX = Math.cos(this.yaw);
-    const rightZ = -Math.sin(this.yaw);
-    this._grappleHandPos.set(
-      this.camera.position.x + rightX * 0.42,
-      this.camera.position.y - 0.34,
-      this.camera.position.z + rightZ * 0.42
-    );
-    this._grappleVec.copy(end).sub(this._grappleHandPos);
-    const len = this._grappleVec.length();
-    if (len < 0.05) return;
-    this.grappleRopeMesh.position.copy(this._grappleHandPos).addScaledVector(this._grappleVec, 0.5);
-    this.grappleRopeMesh.scale.set(1, len, 1);
-    this.grappleRopeMesh.quaternion.setFromUnitVectors(this._grappleUp, this._grappleVec.divideScalar(len));
-  }
-
   activateSpeedBoost(duration = 14) {
     this.speedBoostTimer = Math.max(this.speedBoostTimer, duration);
-    this.stamina = 1.0;
+    this.stamina = this.maxStamina;
     this.staminaExhausted = false;
   }
 
@@ -375,7 +328,8 @@ export class Player {
     if (!data) return;
     this.releaseGrapple(false);
     this.grappleCooldown = 0;
-    this._endSlip();
+    this.hookSlip.stop();
+    this.hook.reset();
     this.climber.reset();
     this.picks.reset();
     this._jolt = 0;
@@ -385,12 +339,10 @@ export class Player {
     this.velocity.set(0, 0, 0);
     this.yaw = data.yaw ?? 0;
     this.pitch = data.pitch ?? 0.08;
-    this.stamina = data.stamina ?? 1.0;
+    this.stamina = Math.min(data.stamina ?? 1, this.maxStamina);
     this.staminaExhausted = false;
     this.speedBoostTimer = 0;
     this.eyeHeight = STAND_EYE_HEIGHT;
-    this.lean = 0;
-    this.leanOffset.set(0, 0, 0);
     this.flashlightOn = !!data.flashlightOn;
     this.flashlight.intensity = this.flashlightOn ? FLASHLIGHT_INTENSITY : 0;
     this.world.ensureChunksAround(this.position.x, this.position.z);
@@ -399,55 +351,22 @@ export class Player {
 
   getVisibilityPoint() {
     return this._visPt.set(
-      this.position.x + this.leanOffset.x + this.climber.head.x,
-      this.position.y + this.eyeHeight * 0.88 + this.leanOffset.y + this.climber.head.y,
-      this.position.z + this.leanOffset.z + this.climber.head.z
+      this.position.x + this.climber.head.x,
+      this.position.y + this.eyeHeight * 0.88 + this.climber.head.y,
+      this.position.z + this.climber.head.z
     );
-  }
-
-  _updateLean(dt, collisionMeshes) {
-    // Not on a wall, where the head is already kept clear of the rock
-    const targetLean = this.climber.active ? 0 : (this.keys.leanRight ? 1 : 0) - (this.keys.leanLeft ? 1 : 0);
-    this.lean += (targetLean - this.lean) * Math.min(1, dt * 11);
-    if (Math.abs(this.lean) < 0.002 && targetLean === 0) this.lean = 0;
-
-    const maxLeanDist = 1.35;
-    const rawDist = Math.abs(this.lean) * maxLeanDist;
-    if (rawDist < 0.002) {
-      this.leanOffset.set(0, 0, 0);
-      return;
-    }
-
-    const sign = Math.sign(this.lean);
-    const dirX = Math.cos(this.yaw) * sign;
-    const dirZ = -Math.sin(this.yaw) * sign;
-
-    let allowedDist = rawDist;
-    const headY = this.position.y + this.eyeHeight;
-    if (collisionMeshes.length > 0) {
-      this._rayOrigin.set(this.position.x, headY, this.position.z);
-      this._leanDir.set(dirX, 0, dirZ);
-      this.raycaster.set(this._rayOrigin, this._leanDir);
-      this.raycaster.near = 0.05;
-      this.raycaster.far = rawDist + 0.35;
-      const hits = this.raycaster.intersectObjects(collisionMeshes, false);
-      if (hits.length > 0) {
-        allowedDist = Math.max(0, Math.min(allowedDist, hits[0].distance - 0.32));
-      }
-    }
-
-    const effectiveFraction = allowedDist / maxLeanDist;
-    this.leanOffset.set(dirX * allowedDist, -0.08 * effectiveFraction, dirZ * allowedDist);
   }
 
   _syncCamera(bobOffset) {
     this.camera.position.set(
-      this.position.x + this.leanOffset.x + this.climber.head.x,
-      this.position.y + this.eyeHeight + bobOffset + this.leanOffset.y + this.climber.head.y,
-      this.position.z + this.leanOffset.z + this.climber.head.z
+      this.position.x + this.climber.head.x,
+      this.position.y + this.eyeHeight + bobOffset + this.climber.head.y,
+      this.position.z + this.climber.head.z
     );
-    const roll = -this.lean * 0.18 - this._jolt * this._joltSide * 0.02;
-    this._euler.set(this.pitch - this._jolt * 0.032, this.yaw, roll, 'YXZ');
+    const roll = -this._jolt * this._joltSide * 0.02;
+    const t = this._tremorTime, shake = this.tremor * 0.0045; // Small: the player still has to aim
+    const shakeX = (Math.sin(t * 41) + Math.sin(t * 67 + 1)) * shake, shakeY = (Math.sin(t * 37 + 2) + Math.sin(t * 59)) * shake * 0.6;
+    this._euler.set(this.pitch - this._jolt * 0.032 + shakeX, this.yaw + shakeY, roll + shakeY, 'YXZ');
     this.camera.quaternion.setFromEuler(this._euler);
   }
 
@@ -463,7 +382,7 @@ export class Player {
 
     if (this.speedBoostTimer > 0) {
       this.speedBoostTimer = Math.max(0, this.speedBoostTimer - dt);
-      this.stamina = 1.0;
+      this.stamina = this.maxStamina;
       this.staminaExhausted = false;
     }
 
@@ -483,8 +402,8 @@ export class Player {
       }
     } else {
       this.isSprinting = false;
-      if (!climbing && !this.isGrappling && !this._offWall) this.stamina = Math.min(1, this.stamina + dt * (hasInput ? 0.18 : 0.30));
-      if (this.staminaExhausted && this.stamina > 0.25) this.staminaExhausted = false;
+      if (!climbing && !this.isGrappling && !this._offWall) this.stamina = Math.min(this.maxStamina, this.stamina + dt * (hasInput ? 0.18 : 0.30));
+      if (this.staminaExhausted && this.stamina > 0.25 * this.maxStamina) this.staminaExhausted = false;
     }
 
     const boostMult = this.speedBoostTimer > 0 ? 1.85 : 1.0;
@@ -499,7 +418,7 @@ export class Player {
     // Check crosshair grapple target availability every 2nd frame for HUD reticle highlight
     this._grappleScanTick++;
     if (!this.isGrappling && (this._grappleScanTick & 1) === 0) {
-      const target = this.grappleCooldown <= 0 && !this.staminaExhausted ? this._findGrappleTarget(this._grappleTargetTmp) : null;
+      const target = this.canHook && this.grappleCooldown <= 0 && !this.staminaExhausted ? this._findGrappleTarget(this._grappleTargetTmp) : null;
       this.grappleInRange = target === 'holds';
       this.grappleSoft = target !== null && target !== 'holds';
     }
@@ -536,13 +455,15 @@ export class Player {
       this.camera.updateProjectionMatrix();
     }
 
-    this._updateLean(dt, collisionMeshes);
     this._syncCamera(bobOffset);
     if (this.hookSlip.active) {
       this.hookSlip.update(dt);
-      if (!this.hookSlip.active) this._endSlip();
+      if (!this.hookSlip.active) {
+        this.hookSlip.stop();
+        this.hook.release();
+      }
     }
-    this._updateGrappleVisual();
+    this.hook.update(dt, this.camera, this.hookSlip.point);
   }
 
   // Returns true while the player is on a wall
@@ -556,6 +477,7 @@ export class Player {
     const climbing = climber.active;
     if (climbing) climber.update(dt, rock, moveF, moveR);
     climber.updateHead(dt, rock);
+    this._tremorTime = (this._tremorTime + dt) % 1000;
     this._jolt *= Math.exp(-dt * 8);
     this.picks.update(dt, this, rock, (side) => {
       this._jolt = 1;

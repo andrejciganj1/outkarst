@@ -19,6 +19,7 @@ import {
   clamp,
   mod,
 } from 'three/tsl';
+import { hazeColor, PULSAR_DIR, updateHaze } from './haze.js';
 
 // Builds the pulsar (and its light), nebula background, starfield and dust motes.
 export function createSky(scene) {
@@ -27,7 +28,7 @@ export function createSky(scene) {
   // Casts bright, crisp electric blue-white light across the 15km continent,
   // contrasting against the warm amber Arbiter on the northern horizon.
   // =========================================================
-  const pulsarDir = new THREE.Vector3(-0.46, 0.68, 0.56).normalize();
+  const pulsarDir = new THREE.Vector3(...PULSAR_DIR);
   const pulsarLight = new THREE.DirectionalLight(0xbce4ff, 1.72);
   pulsarLight.position.copy(pulsarDir).multiplyScalar(5000);
   scene.add(pulsarLight);
@@ -244,9 +245,12 @@ export function createSky(scene) {
         const pGlow = Math.pow(pDot, 6.0) * 0.55;
         const wMul = wisp * (0.35 + bandMask * 0.95);
 
-        const r = Math.min(1, baseR + nr * wMul + 0.10 * pGlow);
-        const g = Math.min(1, baseG + ng * wMul + 0.24 * pGlow);
-        const b = Math.min(1, baseB + nb * wMul + 0.42 * pGlow);
+        // Towards the horizon one looks through ever more air
+        const air = Math.exp(-Math.max(0, dy) * 9);
+        const haze = hazeColor(dx, dy, dz);
+        const r = Math.min(1, (baseR + nr * wMul + 0.10 * pGlow) * (1 - air) + haze[0] * air);
+        const g = Math.min(1, (baseG + ng * wMul + 0.24 * pGlow) * (1 - air) + haze[1] * air);
+        const b = Math.min(1, (baseB + nb * wMul + 0.42 * pGlow) * (1 - air) + haze[2] * air);
 
         const idx = (py * w + px) * 4;
         data[idx] = Math.round(Math.pow(r, 1 / 2.2) * 255);
@@ -339,6 +343,7 @@ export function createSky(scene) {
 
   return {
     update(elapsed, cameraPos) {
+      updateHaze(elapsed);
       dustUniforms.uTime.value = elapsed;
       dustUniforms.uPlayerPos.value.copy(cameraPos);
 

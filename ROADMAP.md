@@ -11,6 +11,8 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 1. **Regions have their own shapes: done** on branch `world-15km` (shelves, canyons, spires, arches, dunes, crater), each with a landmark. The old recipe of stacked slabs is gone.
 2. **15 km world: in progress** on the same branch, see `docs/WORLD-15KM.md`. All terrain is built; still open are the last pits, a playtest from start to Sanctum, and the review.
 
+3. **Mana needs a playtest.** The last run to the Sanctum was measured with a full stamina bar, so it is harder with fewer than 12 mana. Not measured yet: how much. On foot (before 2 mana) about 4% of the reachable ground in the shelves has no way out; holding `B` is the exit.
+
 ### Climbing and pits
 
 - Rule: climbing always gets the player out; hooks only make it faster or open shortcuts. Climbing is in (`src/climbing.js`).
@@ -35,11 +37,11 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 - Ring rebuilds are spread over several frames. Their cost was only measured on a busy machine; measure again on a quiet one, and on a slower GPU.
 - **Collision and drawn terrain can still differ for very large floating rocks.** Each side only sees a limited area when deciding what is anchored, so a rock over ~200m long may be judged differently. The survey finds none today. An exact fix would build collision from the GPU mesh itself.
 
-## Next, in this order (requested)
+## Done on branch `arbiter-and-scale`, waiting for a playtest
 
-1. **Optimizations.** In the `--dist` check of 23 December 2026, highlands and arbiter ran at about 27ms a frame, spires, arches and dunes had p95 of 37-57ms. Measure again on a quiet machine first.
-2. **Better look** overall.
-3. **The Arbiter's gaze must be readable**: easy to tell where it is looking. Remove the "throne" under it, which suggests it cannot see straight down although it can.
+- Shadow maps are cached (about 40% less GPU time in the highlands) and the resolution drops when frames are slow. Next step if needed: rock behind the camera is still processed every frame (no culling of rings).
+- Haze, mist, tower lights and filmic contrast for a sense of scale; railings gone; 36 towers, denser towards the Arbiter; a new Arbiter with a readable gaze, burning ground and sound.
+- Open question: should the burning ground hurt? Today only the beam does.
 
 ## Bugs and risks
 

@@ -1,16 +1,32 @@
 import * as THREE from 'three/webgpu';
-import { uniform, uv, normalView, positionViewDirection, dot, max, pow, smoothstep } from 'three/tsl';
+import { mix, shadow, uniform, uv, vec3, normalView, positionViewDirection, dot, max, pow, smoothstep } from 'three/tsl';
 import { rockBetween } from './collision.js';
+import { BurningGround } from './burn.js';
+import { Crown } from './crown.js';
+import { createGlowTexture } from './glow.js';
 import { findTopSurfaceY, raymarchWorldDensity, SANCTUM_POS } from './volumetricWorld.js';
 
 // Colossal Astral Prism ("THE ARBITER") suspended 1.92 km above the Northern Sanctum!
 export const EYE_POS = new THREE.Vector3(SANCTUM_POS.x, 1920, SANCTUM_POS.z);
 const SUN_SHADOW_REACH = 1200; // Metres to either side of the player
 const SUN_DISTANCE = 2400; // How far towards the Arbiter rock still casts shadows
+const SUN_STEP = 8; // Metres the player moves before the sun's shadows are drawn again
+const SHADOW_MAX_AGE = 1; // Seconds; in case something else changed, such as the set of lights
+const BEAM_SHADOW_MARGIN = 1.35; // The beam's shadow map is this much wider than the beam, so it can turn a little before a redraw
+const SHADOW_ROCK_REACH = 2300; // Beyond this from the player no rock casts shadows (rings 0 to 2)
 export const WATCHER_REACH = 7600; // 7.6 km effective scanning reach
 
 const BEAM_HALF_ANGLE = 0.044;
 const BEAM_CATCH_ANGLE = 0.037;
+
+// Per state: colours, brightness, how far the crown folds (alarm) and how hot the ground burns
+const LOOKS = {
+  PATROL: { beam: 0xffb050, opacity: 0.13, core: 0.20, light: 0xff9a4a, intensity: 5500, ember: 0x3a1206, lens: 0xffe2a8, alarm: 0, burn: 1.1 },
+  SEARCHING: { beam: 0xff8a38, opacity: 0.15, core: 0.24, light: 0xff8438, intensity: 6500, ember: 0x5a1606, lens: 0xffd090, alarm: 0.4, burn: 1.3 },
+  TURNING: { beam: 0xff5a22, opacity: 0.17, core: 0.30, light: 0xff6a28, intensity: 8000, ember: 0x8a1c06, lens: 0xffb478, alarm: 0.62, burn: 1.6 },
+  LOCKED: { beam: 0xff2a0c, opacity: 0.24, core: 0.45, light: 0xff3a14, intensity: 15000, ember: 0xd02408, lens: 0xff9a78, alarm: 1, burn: 2.4 },
+};
+const _color = new THREE.Color();
 
 export class Watcher {
   constructor(scene, world) {
@@ -68,62 +84,43 @@ export class Watcher {
     this.root = new THREE.Group();
     this.root.position.copy(EYE_POS);
 
-    // 1. Three interlocking counter-rotating Gyroscopic Obsidian/Brass Astrolabe Rings
-    const ringMat = new THREE.MeshStandardMaterial({
-      color: 0x1a1c26,
-      emissive: 0x452212,
-      emissiveIntensity: 0.65,
-      roughness: 0.45,
-      metalness: 0.72,
-      flatShading: true,
-      fog: false,
+    // 1. The core: black, so that from behind or beside there is only a silhouette. All its light comes out of the opening
+    this.coreMat = new THREE.MeshStandardMaterial({
+      color: 0x0b0c12, emissive: 0x3a1206, emissiveIntensity: 0.35, roughness: 0.35, metalness: 0.65, flatShading: true, fog: false,
     });
-
-    this.outerRing = new THREE.Mesh(new THREE.TorusGeometry(340, 14, 4, 12), ringMat);
-    this.root.add(this.outerRing);
-
-    this.midRing = new THREE.Mesh(new THREE.TorusGeometry(265, 11, 4, 10), ringMat);
-    this.midRing.rotation.x = Math.PI / 3;
-    this.root.add(this.midRing);
-
-    this.innerRing = new THREE.Mesh(new THREE.TorusGeometry(195, 9, 4, 8), ringMat);
-    this.innerRing.rotation.y = Math.PI / 4;
-    this.root.add(this.innerRing);
-
-    // 2. Original Astral Prism Core (giant faceted golden-amber Octahedron — NOT an eye!)
-    this.coreMat = new THREE.MeshBasicMaterial({
-      color: 0xffb35c,
-      fog: false,
-    });
-    this.coreMesh = new THREE.Mesh(new THREE.OctahedronGeometry(142, 0), this.coreMat);
+    this.coreMesh = new THREE.Mesh(new THREE.OctahedronGeometry(150, 0), this.coreMat);
     this.root.add(this.coreMesh);
+    this.crown = new Crown(this.root);
 
-    // Subtle geometric wireframe cage around the Prism Core
-    const cageMesh = new THREE.Mesh(
-      new THREE.OctahedronGeometry(158, 0),
-      new THREE.MeshBasicMaterial({ color: 0x181a24, wireframe: true, fog: false })
-    );
-    this.coreMesh.add(cageMesh);
-
-    // 3. Directional Hexagonal Focusing Aperture Assembly (aims the searchlight beam!)
+    // 2. The opening, which points along the beam
     this.apertureGroup = new THREE.Group();
     this.root.add(this.apertureGroup);
 
-    this.lensMat = new THREE.MeshBasicMaterial({
-      color: 0xfff0c2,
-      side: THREE.DoubleSide,
-      fog: false,
-    });
-    // Hexagonal shutter frame facing +Z along the beam axis
-    const shutterFrame = new THREE.Mesh(new THREE.RingGeometry(64, 118, 6), ringMat);
-    shutterFrame.position.set(0, 0, 156);
-    this.apertureGroup.add(shutterFrame);
+    // White-hot in the middle, dark at the edge
+    this.uLens = uniform(new THREE.Color());
+    this.uRim = uniform(new THREE.Color());
+    const r = uv().sub(0.5).length().mul(2);
+    const lensMat = new THREE.MeshBasicNodeMaterial({ fog: false });
+    lensMat.colorNode = mix(mix(this.uLens, this.uRim, smoothstep(0.25, 0.72, r)), vec3(0.01, 0.006, 0.006), smoothstep(0.66, 1.0, r));
+    const lens = new THREE.Mesh(new THREE.CircleGeometry(112, 40), lensMat);
+    lens.position.set(0, 0, 156);
+    this.apertureGroup.add(lens);
+    // A black funnel around it, so that the light shows only from in front
+    const funnel = new THREE.Mesh(
+      new THREE.CylinderGeometry(136, 113, 120, 24, 1, true),
+      new THREE.MeshStandardMaterial({ color: 0x07080c, roughness: 0.55, metalness: 0.5, side: THREE.DoubleSide, fog: false })
+    );
+    funnel.rotation.x = Math.PI / 2;
+    funnel.position.set(0, 0, 212);
+    this.apertureGroup.add(funnel);
 
-    const lensCore = new THREE.Mesh(new THREE.CircleGeometry(56, 6), this.lensMat);
-    lensCore.position.set(0, 0, 158);
-    this.apertureGroup.add(lensCore);
+    // The glare swells as the gaze swings towards the player, seen from however far
+    this.glare = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: createGlowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+    }));
+    this.root.add(this.glare);
 
-    // 4. Smooth Fresnel Volumetric Searchlight Cone
+    // 3. Smooth Fresnel Volumetric Searchlight Cone
     const baseLen = 100;
     const baseRadius = Math.tan(BEAM_HALF_ANGLE) * baseLen;
     const beamGeo = new THREE.ConeGeometry(baseRadius, baseLen, 32, 1, true);
@@ -153,6 +150,20 @@ export class Watcher {
     this.beamMesh = new THREE.Mesh(beamGeo, this.beamMat);
     this.apertureGroup.add(this.beamMesh);
 
+    // A hot core inside the beam, so its direction shows from the side and from afar
+    this.beamCoreMat = this.beamMat.clone();
+    this.beamCoreMat.blending = THREE.AdditiveBlending;
+    this.uCoreOpacity = uniform(0.1);
+    this.beamCoreMat.colorNode = uBeamColor;
+    this.beamCoreMat.opacityNode = edge.mul(baseFade).mul(apexFade).mul(this.uCoreOpacity);
+    this.beamCore = new THREE.Mesh(beamGeo, this.beamCoreMat);
+    this.apertureGroup.add(this.beamCore);
+
+    this.burning = new BurningGround(this.scene);
+    this._lockCalled = -Infinity;
+    this.menace = 0; // 0..1: how close the burning beam is, whether or not the player is hidden. Drives sound and shaking
+    this.alarm = 0;
+
     this.scene.add(this.root);
   }
 
@@ -171,10 +182,17 @@ export class Watcher {
     this.sunDirLight.shadow.bias = -0.0003;
     this.sunDirLight.shadow.normalBias = 2.5; // Less, and flat tower decks shadow themselves in stripes that crawl as you walk
 
+    this.sunDirLight.shadow.autoUpdate = false; // See _updateShadows
+
     this.sunTarget = new THREE.Object3D();
     this.scene.add(this.sunTarget);
     this.sunDirLight.target = this.sunTarget;
     this.scene.add(this.sunDirLight);
+    // One shadow map for the light and for the burning ground
+    const sunShade = shadow(this.sunDirLight);
+    // Hidden from enumeration: three walks these properties for its cache key and would go round in circles
+    Object.defineProperty(this.sunDirLight.shadow, 'shadowNode', { value: sunShade, enumerable: false });
+    this.world.terrainMat?.userData.setBurn(sunShade.r);
 
     this.focusLight = new THREE.SpotLight(
       0xffe0a3,
@@ -190,8 +208,14 @@ export class Watcher {
     this.focusLight.shadow.mapSize.height = 2048;
     this.focusLight.shadow.camera.near = 280;
     this.focusLight.shadow.camera.far = 7800;
-    this.focusLight.shadow.bias = -0.00015;
-    this.focusLight.shadow.normalBias = 0.04;
+    this.focusLight.shadow.bias = -0.0004;
+    this.focusLight.shadow.normalBias = 2.5;
+    this.focusLight.shadow.focus = BEAM_SHADOW_MARGIN;
+    this.focusLight.shadow.autoUpdate = false;
+    this._shadowsOf = this._beamShadowOf = -1; // Terrain version in each shadow map
+    this._sunDrawn = this._beamDrawn = -Infinity;
+    this._sunAt = new THREE.Vector3(Infinity, 0, 0);
+    this._beamShadowDir = new THREE.Vector3();
 
     this.focusTargetObj = new THREE.Object3D();
     this.focusTargetObj.position.copy(this.focusPos);
@@ -269,6 +293,30 @@ export class Watcher {
     return true;
   }
 
+  // Drawing the shadow maps costs over a third of the GPU's time, and nothing that casts a shadow moves. So they are
+  // drawn again only when the player has moved on or the terrain mesh was replaced.
+  _updateSun(playerPos, eyeToPlayerDir, elapsed) {
+    const { version } = this.world.gpuTerrain;
+    if (elapsed - this._sunDrawn < SHADOW_MAX_AGE && this._shadowsOf === version && this._sunAt.distanceToSquared(playerPos) < SUN_STEP * SUN_STEP) return;
+    this._sunDrawn = elapsed;
+    this._shadowsOf = version;
+    this._sunAt.copy(playerPos);
+    this.sunTarget.position.copy(playerPos);
+    this.sunDirLight.position.copy(playerPos).addScaledVector(eyeToPlayerDir, -SUN_DISTANCE);
+    this.sunDirLight.shadow.needsUpdate = true;
+  }
+
+  _updateBeamShadow(playerPos, elapsed) {
+    if (Math.hypot(this.focusPos.x - playerPos.x, this.focusPos.z - playerPos.z) > SHADOW_ROCK_REACH) return;
+    const { version } = this.world.gpuTerrain;
+    const turned = this._beamShadowDir.angleTo(this.currentDir);
+    if (elapsed - this._beamDrawn < SHADOW_MAX_AGE && this._beamShadowOf === version && turned < BEAM_HALF_ANGLE * (BEAM_SHADOW_MARGIN - 1) * 0.9) return;
+    this._beamDrawn = elapsed;
+    this._beamShadowOf = version;
+    this._beamShadowDir.copy(this.currentDir);
+    this.focusLight.shadow.needsUpdate = true;
+  }
+
   _raycastFocusBeam() {
     const maxRange = 6400;
     const hitDist = raymarchWorldDensity(EYE_POS, this.currentDir, 280, maxRange, this._terrainHitPt);
@@ -306,21 +354,13 @@ export class Watcher {
   }
 
   update(dt, elapsed, player, callbacks) {
-    // Counter-rotating celestial gyroscopic rings
-    this.outerRing.rotation.z = elapsed * 0.04;
-    this.outerRing.rotation.y = elapsed * 0.025;
-    this.midRing.rotation.x = Math.PI / 3 + elapsed * 0.065;
-    this.midRing.rotation.z = -elapsed * 0.05;
-    this.innerRing.rotation.y = -elapsed * 0.09;
-    this.innerRing.rotation.x = elapsed * 0.045;
     this.coreMesh.rotation.y = elapsed * 0.08;
     this.coreMesh.rotation.x = Math.sin(elapsed * 0.25) * 0.15;
 
     const eyeToPlayerDir = this._tmpVec2.copy(player.position).sub(EYE_POS);
     const horizDistToEye = Math.hypot(eyeToPlayerDir.x, eyeToPlayerDir.z);
     eyeToPlayerDir.normalize();
-    this.sunTarget.position.copy(player.position);
-    this.sunDirLight.position.copy(player.position).addScaledVector(eyeToPlayerDir, -SUN_DISTANCE);
+    this._updateSun(player.position, eyeToPlayerDir, elapsed);
     this.sunDirLight.intensity = Math.max(0.35, Math.min(1.65, 1.65 - (horizDistToEye / 20000) * 1.25));
 
     const focusNearEnough = horizDistToEye < 10500;
@@ -339,6 +379,11 @@ export class Watcher {
     const inDirectBeam = this.isExposed && this.angleToPlayer < BEAM_CATCH_ANGLE;
 
     if (inDirectBeam) {
+      // Not again for every pillar the player runs behind
+      if (this.state !== 'LOCKED' && elapsed - this._lockCalled > 2.5) {
+        this._lockCalled = elapsed;
+        callbacks?.onLock?.();
+      }
       this.state = 'LOCKED';
       this.exposure = 1;
       this.lockProgress = Math.min(1, this.lockProgress + dt * 1.8);
@@ -426,39 +471,40 @@ export class Watcher {
     this.smoothBeamDist += (beamHit.distance - this.smoothBeamDist) * Math.min(1, dt * 10);
     const beamScale = Math.max(1.0, (this.smoothBeamDist + 8) / 100);
     this.beamMesh.scale.set(beamScale, beamScale, beamScale);
+    const coreWidth = beamScale * (this.state === 'LOCKED' ? 0.16 : 0.32);
+    this.beamCore.scale.set(coreWidth, coreWidth, beamScale);
     this.focusTargetObj.position.copy(beamHit.point);
+    this._updateBeamShadow(player.position, elapsed);
 
     const isDanger = this.state === 'TURNING' || this.state === 'LOCKED';
     const pulse = 0.5 + 0.5 * Math.sin(elapsed * (isDanger ? 9 : 2.2));
 
-    if (this.state === 'LOCKED') {
-      this.beamUniforms.uColor.value.setHex(0xff3311);
-      this.beamUniforms.uOpacity.value = 0.14;
-      this.focusLight.color.setHex(0xff5522);
-      this.focusLight.intensity = 210000;
-      this.coreMat.color.setHex(0xff4422);
-      this.lensMat.color.setHex(0xffaa88);
-    } else if (this.state === 'TURNING') {
-      this.beamUniforms.uColor.value.setHex(0xff5a22);
-      this.beamUniforms.uOpacity.value = 0.08 + pulse * 0.03;
-      this.focusLight.color.setHex(0xff9248);
-      this.focusLight.intensity = 170000 + pulse * 20000;
-      this.coreMat.color.setHex(0xff7733);
-      this.lensMat.color.setHex(0xffd2a0);
-    } else if (this.state === 'SEARCHING') {
-      this.beamUniforms.uColor.value.setHex(0xff9442);
-      this.beamUniforms.uOpacity.value = 0.065;
-      this.focusLight.color.setHex(0xffc270);
-      this.focusLight.intensity = 160000;
-      this.coreMat.color.setHex(0xff9c48);
-      this.lensMat.color.setHex(0xffe6b8);
-    } else {
-      this.beamUniforms.uColor.value.setHex(0xffb866);
-      this.beamUniforms.uOpacity.value = 0.055;
-      this.focusLight.color.setHex(0xffe0a3);
-      this.focusLight.intensity = 155000;
-      this.coreMat.color.setHex(0xffb35c);
-      this.lensMat.color.setHex(0xfff0c2);
-    }
+    const look = LOOKS[this.state];
+    this.beamUniforms.uColor.value.setHex(look.beam);
+    this.beamUniforms.uOpacity.value = look.opacity + (this.state === 'TURNING' ? pulse * 0.05 : 0);
+    this.uCoreOpacity.value = look.core;
+    this.focusLight.color.setHex(look.light);
+    this.focusLight.intensity = look.intensity + (this.state === 'TURNING' ? pulse * 2500 : 0);
+    this.coreMat.emissive.setHex(look.ember);
+    this.uLens.value.setHex(look.lens).multiplyScalar(1.6);
+    this.uRim.value.setHex(look.beam).multiplyScalar(0.9);
+
+    const alarm = Math.max(look.alarm, this.isExposed ? this.exposure * 0.4 : 0);
+    this.alarm += (alarm - this.alarm) * Math.min(1, dt * (alarm > this.alarm ? 4 : 0.8));
+    this.crown.update(dt, elapsed, this.apertureGroup.quaternion, this.alarm, _color.setHex(look.beam));
+
+    const radius = Math.tan(BEAM_HALF_ANGLE) * beamHit.distance;
+    this.burning.update(dt, elapsed, beamHit.point, radius, look.burn, player.position);
+
+    // Felt from about a kilometre away, overwhelming when the edge of the beam passes by
+    const gap = Math.max(0, this.beamDistToPlayer - radius);
+    const near = this.inReach ? Math.max(0, 1 - gap / 1000) ** 2 : 0;
+    this.menace += (near - this.menace) * Math.min(1, dt * 3);
+
+    const facing = Math.exp(-((this.angleToPlayer / 0.3) ** 2)) * 0.5 + Math.exp(-((this.angleToPlayer / 0.07) ** 2));
+    this.glare.position.copy(this.currentDir).multiplyScalar(300);
+    this.glare.scale.setScalar(500 + 2300 * facing);
+    this.glare.material.color.setHex(look.beam);
+    this.glare.material.opacity = Math.min(1, 0.12 + 0.7 * facing);
   }
 }

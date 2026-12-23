@@ -30,9 +30,16 @@ body {
   inset: 0;
   pointer-events: none;
   background: radial-gradient(
-    ellipse at center,
-    rgba(0, 0, 0, 0) 45%,
-    rgba(0, 0, 0, 0.72) 100%
+    ellipse at center, /* Eased in: a plain ramp shows an oval outline on pale sand */
+    rgba(0, 0, 0, 0.000) 20%,
+    rgba(0, 0, 0, 0.002) 30%,
+    rgba(0, 0, 0, 0.014) 40%,
+    rgba(0, 0, 0, 0.039) 50%,
+    rgba(0, 0, 0, 0.082) 60%,
+    rgba(0, 0, 0, 0.147) 70%,
+    rgba(0, 0, 0, 0.237) 80%,
+    rgba(0, 0, 0, 0.353) 90%,
+    rgba(0, 0, 0, 0.500) 100%
   );
   transition: box-shadow 0.15s ease-out;
   z-index: 2;
@@ -205,15 +212,49 @@ body {
   transition: width 0.08s linear;
 }
 
+/* The nearest mana: on it, or at the edge of the screen with an arrow */
+#mana-pointer {
+  position: fixed;
+  top: 0;
+  left: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  width: 60px;
+  margin: -12px 0 0 -30px;
+  color: #bd97ff;
+  opacity: 0.85;
+  filter: drop-shadow(0 0 5px rgba(140, 80, 255, 0.8));
+  pointer-events: none;
+}
+
+#mana-pointer.hidden {
+  display: none;
+}
+
+#mana-distance {
+  font-size: 10px;
+  letter-spacing: 0.1em;
+}
+
+/* The dim part is what mana can still add */
 #stamina-track {
-  width: 120px;
-  height: 2px;
+  position: relative;
+  width: 160px;
+  height: 3px;
   background: rgba(255, 255, 255, 0.1);
   overflow: hidden;
   opacity: 0.7;
 }
 
+#stamina-max {
+  position: absolute;
+  inset: 0 auto 0 0;
+  background: rgba(189, 151, 255, 0.35);
+}
+
 #stamina-fill {
+  position: relative;
   width: 100%;
   height: 100%;
   background: rgba(228, 222, 213, 0.7);
