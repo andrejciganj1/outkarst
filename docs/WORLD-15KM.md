@@ -44,7 +44,7 @@ The final run is meant to be barely winnable. The last cover is three table rock
 
 - Voxels are 5m and the pruner removes single-voxel rock: nothing thinner than about 15m.
 - Local relief must fit the 615m grid height. Anything taller has to come from `getMacroElevation`.
-- Every shape exists twice (`terrainMath.js`, `gpuTerrain.js`) and must match. `estimateApproxSurfaceY`, the horizon mesh and the minimap must follow too.
+- Every shape exists twice (`terrainMath.js`, `gpuTerrain.js`) and must match. `estimateApproxSurfaceY` and the horizon mesh must follow too. The minimap shows only the large landforms (`getMacroElevation`), not the shapes of a region.
 - Blends cost the most, since two recipes run there. Measure frame cost per region.
 
 ## Order of work

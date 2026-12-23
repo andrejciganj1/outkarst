@@ -4,7 +4,7 @@
 //   npm run verify                      all scenes, then the survey
 //   npm run verify -- survey            CPU/GPU parity at random places (--survey=<n>, default 100; --seed=<n>)
 //   npm run verify -- spawn canyon      named scenes
-//   npm run verify -- --at=-263,9709,355,-16     ad-hoc x,z[,yaw,pitch]
+//   npm run verify -- --at=120,3870,0,-8     ad-hoc x,z[,yaw,pitch]
 //   npm run verify -- --dist           test the production build in dist/ instead of the dev server
 //   options: --out=<dir> (default .verify)  --json  CHROME_PATH=<binary>
 import { spawn } from 'node:child_process';

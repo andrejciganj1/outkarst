@@ -2,7 +2,7 @@ import assert from 'node:assert/strict';
 import { createHash } from 'node:crypto';
 import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
-import { ChunkCollider, CollisionCache, rockBetween } from '../src/collision.js';
+import { ChunkCollider, CollisionCache, rockAlong, rockBetween } from '../src/collision.js';
 import { CLIMB_RANGE } from '../src/climbing.js';
 import {
   buildCollisionChunks, CANYON, CHUNK_WORLD_SIZE, findTopSurfaceY, sampleWorldDensity, SPAWN_X, SPAWN_Z,
@@ -67,5 +67,28 @@ test('drawn rock hides the player from the Arbiter', () => {
   for (const y of [358.7, 359.5, 360.4]) {
     assert.ok(rockBetween(cache, eye, new THREE.Vector3(54.9, y, -5696.6), 260), `height ${y}`);
   }
+  // Chunks away from the Arbiter may still be streaming in
+  const [cx, cz] = chunkOf(54.9, -5696.6);
+  for (let dx = -1; dx <= 1; dx++) cache.chunks.delete(`${cx + dx},${cz + 1}`);
+  assert.ok(rockBetween(cache, eye, new THREE.Vector3(54.9, 360.4, -5696.6), 260), 'with chunks behind missing');
   assert.ok(!rockBetween(cache, eye, new THREE.Vector3(54.9, 460, -5696.6), 260), 'high above the ground');
+});
+
+// Regression: towers saw the player by the mesh but stopped the beam by raw density, so aimed shots ended in clear air
+test('a laser reaches a player the tower can see', () => {
+  for (const [tx, tz, x, y, z] of [[1126, 2164, 1453.9, 648.9, 1880], [-430, -6560, -495, 148.8, -6669.7]]) {
+    const cache = new CollisionCache(() => ({ postMessage() {} }));
+    cache.loadNow(x, z);
+    const eye = new THREE.Vector3(x, y, z);
+    let seen = 0;
+    for (let h = 40; h <= 80; h += 5) {
+      const from = new THREE.Vector3(tx, findTopSurfaceY(tx, tz) + h, tz);
+      if (rockBetween(cache, from, eye, 14)) continue;
+      seen++;
+      const dist = from.distanceTo(eye);
+      const hit = rockAlong(cache, from, eye.clone().sub(from).normalize(), 14, dist);
+      assert.ok(hit < 0 || hit > dist - 1.3, `tower ${tx}, height ${h}: beam stops ${dist - hit}m short`);
+    }
+    assert.ok(seen > 0, `tower ${tx} sees the player from some height`);
+  }
 });

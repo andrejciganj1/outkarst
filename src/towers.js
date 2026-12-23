@@ -2,8 +2,8 @@ import * as THREE from 'three/webgpu';
 import {
   attribute, cameraProjectionMatrix, clamp, cross, dot, float, max, normalize, normalView, positionViewDirection, pow, smoothstep, uniform, varying, vec4,
 } from 'three/tsl';
-import { rockBetween } from './collision.js';
-import { findTopSurfaceY, raymarchWorldDensity } from './volumetricWorld.js';
+import { rockAlong, rockBetween } from './collision.js';
+import { findTopSurfaceY } from './volumetricWorld.js';
 
 export const TOWER_RANGE = 1000; // 1.0 km laser engagement range
 const CHARGE_TRACK_TIME = 0.65;  // tracks player while warning laser charges
@@ -379,7 +379,7 @@ export class LaserTowerManager {
     }
     dir.divideScalar(dist);
     const maxMarch = extendToTerrain ? TOWER_RANGE + 350 : dist;
-    const hitDist = raymarchWorldDensity(emitterPos, dir, 14, maxMarch, null);
+    const hitDist = rockAlong(this.world.collision, emitterPos, dir, 14, maxMarch);
     const finalDist = hitDist > 0 ? hitDist : maxMarch;
     outEnd.copy(emitterPos).addScaledVector(dir, finalDist);
   }

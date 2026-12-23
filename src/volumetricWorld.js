@@ -53,6 +53,9 @@ const _cWarm = new THREE.Color(0x8a5b42);
 const _cDeep = new THREE.Color(0x212d38);
 const _cSand = new THREE.Color(0xa39a8c);
 const _cAsh = new THREE.Color(0x262832);
+// Like bone and gold in shadeColor (gpuTerrain.js)
+const _cBone = new THREE.Color().setRGB(0.32, 0.25, 0.16);
+const _cGold = new THREE.Color().setRGB(0.29, 0.14, 0.07);
 
 // =========================================================
 // BUILD THE UNIFIED 15 KM WEBGPU VOLUMETRIC WORLD
@@ -85,8 +88,9 @@ export function buildVolumetricWorld(scene, renderer) {
       const yNorm = Math.max(0, Math.min(1, approxY / 1020));
       const relief = Math.max(0, Math.min(1, (approxY - macroY) / 160));
       cTmp.lerpColors(_cDeep, _cFloor, Math.min(1, yNorm * 0.72 + relief * 0.35));
-      const { warm, crater, dunes } = regionTint(x, z);
-      cTmp.lerp(_cWarm, 0.45 * warm).lerp(_cAsh, 0.50 * crater).lerp(_cSand, 0.7 * dunes);
+      const { warm, spires, arches, crater, dunes } = regionTint(x, z);
+      cTmp.lerp(_cWarm, 0.45 * warm).lerp(_cAsh, 0.50 * crater).lerp(_cSand, 0.7 * dunes)
+        .lerp(_cBone, 0.8 * spires).lerp(_cGold, 0.8 * arches);
       cols[i * 3] = cTmp.r;
       cols[i * 3 + 1] = cTmp.g;
       cols[i * 3 + 2] = cTmp.b;

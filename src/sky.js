@@ -24,7 +24,7 @@ import {
 export function createSky(scene) {
   // =========================================================
   // CELESTIAL NEUTRON STAR (PULSAR) — High in the SW sky!
-  // Casts bright, crisp electric blue-white light across the 20km continent,
+  // Casts bright, crisp electric blue-white light across the 15km continent,
   // contrasting against the warm amber Arbiter on the northern horizon.
   // =========================================================
   const pulsarDir = new THREE.Vector3(-0.46, 0.68, 0.56).normalize();

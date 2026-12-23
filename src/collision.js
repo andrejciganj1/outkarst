@@ -132,19 +132,33 @@ export function rockBetween(collision, source, target, skip) {
   dir.divideScalar(far);
   far -= 1.2;
   if (far <= skip) return false;
-  const meshes = collision.meshesNear(target.x, target.z);
-  if (collision.isLoadedAround(target.x, target.z)) {
-    // As far as the mesh is certain to reach
-    const reach = Math.min(far - skip, CHUNK_WORLD_SIZE / Math.max(0.2, Math.hypot(dir.x, dir.z)));
+  // As far as the mesh is certain to reach. Chunks still streaming in elsewhere do not matter.
+  const reach = Math.min(far - skip, collision.loadedAlong(target, dir));
+  if (reach > 0) {
     _sight.set(target, dir.clone().negate());
     _sight.near = 0.05;
     _sight.far = reach;
-    if (_sight.intersectObjects(meshes, false).length > 0) return true;
+    if (_sight.intersectObjects(collision.meshesNear(target.x, target.z), false).length > 0) return true;
     far -= reach;
   }
   // Finer steps just beyond the mesh, where most cover is: long ones jump over edges
   const fine = Math.max(skip, far - 200);
   return raymarchWorldDensity(source, dir, fine, far, null, 5) >= 0 || raymarchWorldDensity(source, dir, skip, fine) >= 0;
+}
+
+// Distance from the source to the first rock along dir, or -1. Uses the collision mesh wherever it is loaded, like
+// rockBetween, so a beam stops at the rock being drawn.
+export function rockAlong(collision, source, dir, skip, max) {
+  const span = collision.loadedSpan(source, dir, skip, max);
+  if (!span) return raymarchWorldDensity(source, dir, skip, max);
+  const before = raymarchWorldDensity(source, dir, skip, span[0]);
+  if (before >= 0) return before;
+  _sight.set(source, dir);
+  _sight.near = span[0];
+  _sight.far = span[1];
+  const x = (collision.cx + 0.5) * CHUNK_WORLD_SIZE, z = (collision.cz + 0.5) * CHUNK_WORLD_SIZE;
+  const hit = _sight.intersectObjects(collision.meshesNear(x, z), false)[0];
+  return hit ? hit.distance : raymarchWorldDensity(source, dir, span[1], max);
 }
 
 const createChunkWorker = () => new Worker(new URL('./chunkWorker.js', import.meta.url), { type: 'module' });
@@ -238,12 +252,33 @@ export class CollisionCache {
     for (const chunk of buildCollisionChunks(this.cx - 1, this.cz - 1, 3)) this._store(chunk);
   }
 
-  isLoadedAround(x, z) {
-    const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
-    for (let dz = -1; dz <= 1; dz++) {
-      for (let dx = -1; dx <= 1; dx++) if (!this.chunks.has(`${cx + dx},${cz + dz}`)) return false;
+  // How far one can go from the target against dir before entering a chunk that is not loaded (one chunk at most)
+  loadedAlong(target, dir) {
+    const max = CHUNK_WORLD_SIZE / Math.max(0.2, Math.hypot(dir.x, dir.z));
+    const steps = Math.ceil(CHUNK_WORLD_SIZE / VOXEL_SIZE);
+    for (let i = 0; i <= steps; i++) {
+      const t = (i / steps) * max;
+      const cx = Math.floor((target.x - dir.x * t) / CHUNK_WORLD_SIZE);
+      const cz = Math.floor((target.z - dir.z * t) / CHUNK_WORLD_SIZE);
+      if (!this.chunks.has(`${cx},${cz}`)) return (Math.max(0, i - 1) / steps) * max;
     }
-    return true;
+    return max;
+  }
+
+  // The part [from, to] of a ray that crosses the 3x3 loaded chunks, or null
+  loadedSpan(source, dir, from, to) {
+    if (Number.isNaN(this.cx) || this._missing().length > 0) return null;
+    for (const [o, d, c] of [[source.x, dir.x, this.cx], [source.z, dir.z, this.cz]]) {
+      const lo = (c - 1) * CHUNK_WORLD_SIZE, hi = (c + 2) * CHUNK_WORLD_SIZE;
+      if (Math.abs(d) < 1e-9) {
+        if (o < lo || o > hi) return null;
+      } else {
+        const a = (lo - o) / d, b = (hi - o) / d;
+        from = Math.max(from, Math.min(a, b));
+        to = Math.min(to, Math.max(a, b));
+      }
+    }
+    return from < to ? [from, to] : null;
   }
 
   meshesNear(x, z) {

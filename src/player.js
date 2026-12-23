@@ -374,6 +374,7 @@ export class Player {
   loadSaveState(data) {
     if (!data) return;
     this.releaseGrapple(false);
+    this.grappleCooldown = 0;
     this._endSlip();
     this.climber.reset();
     this.picks.reset();

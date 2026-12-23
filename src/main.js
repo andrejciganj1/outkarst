@@ -100,8 +100,8 @@ let saveToastTimer = null;
 const SAVE_KEY = 'outkarst_save_v5';
 
 // Optional debug spawn via URL params:
-//   ?x=-249.9&y=616.4&z=9703.3&yaw=355&pitch=-16
-//   ?pos=-249.9,616.4,9703.3  (or ?pos=-249.9,9703.3 to auto-place on surface)
+//   ?x=120&z=3870&yaw=0&pitch=-8
+//   ?pos=x,y,z  (without y: placed on the surface)
 //   &autostart=1 to skip the title screen immediately
 function parseDebugSpawnParams() {
   const qs = new URLSearchParams(window.location.search);
@@ -705,11 +705,11 @@ async function bootGame() {
     return;
   }
 
-  setLoadingProgress(28, 'COMPILING 4-RING GPU CLIPMAP PIPELINES...');
+  setLoadingProgress(28, 'COMPILING 5-RING GPU CLIPMAP PIPELINES...');
   await nextFrame();
   world = buildVolumetricWorld(scene, renderer);
 
-  setLoadingProgress(52, 'DISPATCHING 17.6 KM 3D TERRAIN ON GPU...');
+  setLoadingProgress(52, 'DISPATCHING 17.8 KM 3D TERRAIN ON GPU...');
   await nextFrame();
   const bootX = DEBUG_SPAWN ? DEBUG_SPAWN.x : SPAWN_POS.x;
   const bootZ = DEBUG_SPAWN ? DEBUG_SPAWN.z : SPAWN_POS.z;
@@ -724,7 +724,7 @@ async function bootGame() {
   laserTowers = new LaserTowerManager(scene, world);
   player = new Player(camera, world, scene, DEBUG_SPAWN);
 
-  setLoadingProgress(92, 'BAKING 20 KM SHADOW TOPOGRAPHY...');
+  setLoadingProgress(92, 'BAKING 15 KM SHADOW TOPOGRAPHY...');
   await nextFrame();
   minimap = new ShadowMinimap(
     document.getElementById('minimap-canvas'),
