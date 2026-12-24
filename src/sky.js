@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import {
+  Fn,
   uniform,
   uv,
   positionLocal,
@@ -31,6 +32,12 @@ export function createSky(scene) {
   const pulsarDir = new THREE.Vector3(...PULSAR_DIR);
   const pulsarLight = new THREE.DirectionalLight(0xbce4ff, 1.72);
   pulsarLight.position.copy(pulsarDir).multiplyScalar(5000);
+  // It casts no shadows, but the terrain knows where its light does not reach (caveLight in gpuTerrain.js). Hidden from
+  // enumeration like the Arbiter's (watcher.js).
+  pulsarLight.castShadow = true;
+  pulsarLight.shadow.autoUpdate = false;
+  const shade = Fn((builder) => builder.material.userData.pulsarShade ?? float(1));
+  Object.defineProperty(pulsarLight.shadow, 'shadowNode', { value: shade(), enumerable: false });
   scene.add(pulsarLight);
 
   const pulsarGroup = new THREE.Group();

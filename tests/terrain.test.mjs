@@ -20,7 +20,7 @@ test('the world is unchanged', () => {
     const y = (i * 37) % 1100;
     hash.update(`${Math.round(sampleWorldDensity(x, y, z) * 1000)},`);
   }
-  assert.equal(hash.digest('hex').slice(0, 16), '7e32c394ac35f026');
+  assert.equal(hash.digest('hex').slice(0, 16), '9a5de241c065c388');
 });
 
 // Regression: grounding used to look at one chunk only, so cliffs anchored next door were drawn but not solid.
@@ -76,7 +76,7 @@ test('drawn rock hides the player from the Arbiter', () => {
 
 // Regression: towers saw the player by the mesh but stopped the beam by raw density, so aimed shots ended in clear air
 test('a laser reaches a player the tower can see', () => {
-  for (const [tx, tz, x, y, z] of [[1126, 2164, 1453.9, 648.9, 1880], [-430, -6560, -495, 148.8, -6669.7]]) {
+  for (const [tx, tz, x, y, z] of [[501, 3239, 801, 1030.7, 3239], [-430, -6560, -495, 148.8, -6669.7]]) {
     const cache = new CollisionCache(() => ({ postMessage() {} }));
     cache.loadNow(x, z);
     const eye = new THREE.Vector3(x, y, z);

@@ -1,6 +1,7 @@
+import { CAVE_TRAILS } from './caveTrails.js';
 import { getMacroElevation, SANCTUM_POS } from './volumetricWorld.js';
-import { regionTint } from './terrainMath.js';
-import { EYE_POS, WATCHER_REACH } from './watcher.js';
+import { bowlRise, estimateApproxSurfaceY, regionTint } from './terrainMath.js';
+import { EYE_POS, REACH_HIGH, REACH_LOW, watcherReach } from './watcher.js';
 
 const MAP_WORLD_X = 14000;
 const MAP_WORLD_Z = 18400;
@@ -84,7 +85,7 @@ export class ShadowMinimap {
         const ndl = Math.max(0, (nx * toEyeX + ny * toEyeY + nz * toEyeZ) / distEye);
 
         const horizDist = Math.hypot(toEyeX, toEyeZ);
-        const inReach = horizDist <= WATCHER_REACH;
+        const inReach = horizDist <= REACH_LOW || (horizDist < REACH_HIGH && horizDist <= watcherReach(wx, estimateApproxSurfaceY(wx, wz), wz));
         let inShadow = !inReach || ndl < 0.06;
 
         // Ultra-fast O(1) grid shadow raymarch toward EYE_POS!
@@ -104,7 +105,7 @@ export class ShadowMinimap {
           }
         }
 
-        const elev = Math.max(0, Math.min(1, hCenter / 920));
+        const elev = Math.max(0, Math.min(1, (hCenter - bowlRise(wx, wz)) / 920));
         let r, g, b;
         if (!inReach) {
           // Same wandering region borders as the terrain itself
@@ -214,6 +215,15 @@ export class ShadowMinimap {
     ctx.beginPath();
     ctx.arc(fx, fy, spotR, 0, Math.PI * 2);
     ctx.fill();
+
+    // The marked trails through the caves
+    ctx.strokeStyle = 'rgba(255, 184, 82, 0.75)';
+    ctx.lineWidth = 1.6;
+    for (const trail of CAVE_TRAILS) {
+      ctx.beginPath();
+      for (const [x, , z] of trail) ctx.lineTo(half + (x - player.position.x) * scale, half + (z - player.position.z) * scale);
+      ctx.stroke();
+    }
 
     // Speed Surges: small dots, only while they can be picked up
     ctx.fillStyle = '#ffe066';

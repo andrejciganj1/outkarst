@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
 import { MANA_FOR_CLIMBING, MANA_FOR_FULL, MANA_FOR_HOOK, MANA_SITES, ManaField, maxStaminaFor, pointerPlace, START_STAMINA } from '../src/mana.js';
+import { CAVE_TRAILS } from '../src/caveTrails.js';
 import { ChunkCollider } from '../src/collision.js';
 import { buildCollisionChunks, CHUNK_WORLD_SIZE, regionTint } from '../src/terrainMath.js';
 
@@ -17,7 +18,25 @@ test('three mana in every kind of terrain, each on open ground', () => {
     const floor = ray.intersectObjects(rock, false)[0]?.point.y;
     assert.ok(Math.abs(floor - y) < 1.5, `${id}: ground at ${floor}, not ${y}`);
   }
-  assert.deepEqual(counts, { shelves: 3, warm: 3, spires: 3, arches: 3, dunes: 3, crater: 3 });
+  assert.deepEqual(counts, { shelves: 3, warm: 3, caves: 3, spires: 3, arches: 3, dunes: 3, crater: 3 });
+});
+
+test('the trails through the caves lie on the ground and lead to the cave mana', () => {
+  const ray = new THREE.Raycaster();
+  for (const trail of CAVE_TRAILS) {
+    for (let k = 0; k < trail.length; k += 12) {
+      const [x, y, z] = trail[k];
+      const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
+      const rock = buildCollisionChunks(cx, cz, 1).filter((c) => c.positions).map((c) => new ChunkCollider(c.cx, c.cz, c.positions));
+      ray.set(new THREE.Vector3(x, y + 4, z), new THREE.Vector3(0, -1, 0));
+      const floor = ray.intersectObjects(rock, false)[0]?.point.y;
+      assert.ok(Math.abs(floor - y) < 1, `ground at ${floor}, not ${y}, at ${x}, ${z}`);
+    }
+  }
+  for (const { id, region, x, y, z } of MANA_SITES) {
+    if (region !== 'caves') continue;
+    assert.ok(CAVE_TRAILS.flat().some((p) => Math.hypot(p[0] - x, p[1] - y, p[2] - z) < 20), `${id} is not on a trail`);
+  }
 });
 
 test('collecting mana raises the stamina bar up to a full one, and is saved', () => {

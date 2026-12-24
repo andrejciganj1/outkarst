@@ -4,6 +4,7 @@ import { rockBetween } from './collision.js';
 import { BurningGround } from './burn.js';
 import { Crown } from './crown.js';
 import { createGlowTexture } from './glow.js';
+import { bowlRise } from './terrainMath.js';
 import { findTopSurfaceY, raymarchWorldDensity, SANCTUM_POS } from './volumetricWorld.js';
 
 // Colossal Astral Prism ("THE ARBITER") suspended 1.92 km above the Northern Sanctum!
@@ -14,7 +15,13 @@ const SUN_STEP = 8; // Metres the player moves before the sun's shadows are draw
 const SHADOW_MAX_AGE = 1; // Seconds; in case something else changed, such as the set of lights
 const BEAM_SHADOW_MARGIN = 1.35; // The beam's shadow map is this much wider than the beam, so it can turn a little before a redraw
 const SHADOW_ROCK_REACH = 2300; // Beyond this from the player no rock casts shadows (rings 0 to 2)
-export const WATCHER_REACH = 7600; // 7.6 km effective scanning reach
+// How far away it can see someone standing at (x, y, z). High ground is seen from further: the tallest canyon peaks are
+// within reach, the canyons below them are not. Heights are above the bowl the land lies in.
+export const REACH_LOW = 7600, REACH_HIGH = 12800, HIGH_FROM = 600, HIGH_TO = 740;
+export function watcherReach(x, y, z) {
+  const t = Math.max(0, Math.min(1, (y - bowlRise(x, z) - HIGH_FROM) / (HIGH_TO - HIGH_FROM)));
+  return REACH_LOW + (REACH_HIGH - REACH_LOW) * t * t * (3 - 2 * t);
+}
 
 const BEAM_HALF_ANGLE = 0.044;
 const BEAM_CATCH_ANGLE = 0.037;
@@ -61,18 +68,21 @@ export class Watcher {
     this._beamRayFrame = 0;
     this._cachedBeamHit = { point: this.focusPos.clone(), distance: 4800 };
 
-    this.patrolPoints = [
-      new THREE.Vector3(-1200, 20, -1200),
-      new THREE.Vector3(980, 20, -2200),
-      new THREE.Vector3(1400, 20, -4100),
-      new THREE.Vector3(-920, 20, -5200),
-      new THREE.Vector3(520, 20, -6400),
-      new THREE.Vector3(-1450, 20, -3400),
-      new THREE.Vector3(240, 20, -600),
-      new THREE.Vector3(-640, 20, -6600),
-      new THREE.Vector3(1150, 20, -1600),
+    this.patrolPoints = [ // y: above the ground
+      new THREE.Vector3(-1200, 2, -1200),
+      new THREE.Vector3(980, 2, -2200),
+      new THREE.Vector3(1400, 2, -4100),
+      new THREE.Vector3(-920, 2, -5200),
+      new THREE.Vector3(520, 2, -6400),
+      new THREE.Vector3(-1450, 2, -3400),
+      new THREE.Vector3(760, 2, 3060), // The tallest canyon peaks
+      new THREE.Vector3(-240, 2, 4300),
+      new THREE.Vector3(240, 2, -600),
+      new THREE.Vector3(-640, 2, -6600),
+      new THREE.Vector3(1150, 2, -1600),
+      new THREE.Vector3(180, -5, 800), // The giant spire; just below its top, or the beam passes over it
     ].map((p) => {
-      p.y = findTopSurfaceY(p.x, p.z) + 2;
+      p.y += findTopSurfaceY(p.x, p.z);
       return p;
     });
 
@@ -197,7 +207,7 @@ export class Watcher {
     this.focusLight = new THREE.SpotLight(
       0xffe0a3,
       155000,
-      6400,
+      REACH_HIGH + 200,
       BEAM_HALF_ANGLE * 1.12,
       0.26,
       0.84
@@ -206,9 +216,9 @@ export class Watcher {
     this.focusLight.castShadow = true;
     this.focusLight.shadow.mapSize.width = 2048;
     this.focusLight.shadow.mapSize.height = 2048;
-    this.focusLight.shadow.camera.near = 280;
-    this.focusLight.shadow.camera.far = 7800;
-    this.focusLight.shadow.bias = -0.0004;
+    this.focusLight.shadow.camera.near = 1200; // Nothing stands closer; more would leave no precision for the far end
+    this.focusLight.shadow.camera.far = REACH_HIGH + 200;
+    this.focusLight.shadow.bias = -0.0008;
     this.focusLight.shadow.normalBias = 2.5;
     this.focusLight.shadow.focus = BEAM_SHADOW_MARGIN;
     this.focusLight.shadow.autoUpdate = false;
@@ -318,13 +328,13 @@ export class Watcher {
   }
 
   _raycastFocusBeam() {
-    const maxRange = 6400;
-    const hitDist = raymarchWorldDensity(EYE_POS, this.currentDir, 280, maxRange, this._terrainHitPt);
+    const maxRange = REACH_HIGH + 200;
+    const hitDist = raymarchWorldDensity(EYE_POS, this.currentDir, 1200, maxRange, this._terrainHitPt);
     if (hitDist > 0) {
       this._beamHitPt.copy(this._terrainHitPt);
       return { point: this._beamHitPt, distance: hitDist };
     }
-    const fallbackDist = 4800;
+    const fallbackDist = maxRange;
     this._beamHitPt.copy(EYE_POS).addScaledVector(this.currentDir, fallbackDist);
     this._beamHitPt.y = findTopSurfaceY(this._beamHitPt.x, this._beamHitPt.z) + 0.5;
     return {
@@ -363,7 +373,7 @@ export class Watcher {
     this._updateSun(player.position, eyeToPlayerDir, elapsed);
     this.sunDirLight.intensity = Math.max(0.35, Math.min(1.65, 1.65 - (horizDistToEye / 20000) * 1.25));
 
-    const focusNearEnough = horizDistToEye < 10500;
+    const focusNearEnough = horizDistToEye < REACH_HIGH + 500;
     this.focusLight.castShadow = focusNearEnough;
     this.focusLight.visible = focusNearEnough;
 
@@ -372,7 +382,7 @@ export class Watcher {
     const distToPlayer = dirToPlayer.length();
     dirToPlayer.divideScalar(distToPlayer);
 
-    this.inReach = horizDistToEye <= WATCHER_REACH;
+    this.inReach = horizDistToEye <= watcherReach(player.position.x, player.position.y, player.position.z);
     this.isExposed = this.inReach && this._checkLineOfSight(playerTarget);
     this.angleToPlayer = Math.acos(Math.max(-1, Math.min(1, this.currentDir.dot(dirToPlayer))));
 
@@ -454,10 +464,10 @@ export class Watcher {
       }
     }
 
-    // Throttle far-horizon Arbiter beam raymarch (> 9 km away) to every 4th frame for smoother FPS
+    // Throttle far-horizon Arbiter beam raymarch (> 8 km away) to every 4th frame for smoother FPS
     this._beamRayFrame++;
     let beamHit = this._cachedBeamHit;
-    if (horizDistToEye < 9000 || this._beamRayFrame % 4 === 0) {
+    if (horizDistToEye < 8000 || this._beamRayFrame % 4 === 0) {
       beamHit = this._raycastFocusBeam();
       this._cachedBeamHit.point.copy(beamHit.point);
       this._cachedBeamHit.distance = beamHit.distance;

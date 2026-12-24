@@ -19,6 +19,7 @@ const SCENES = {
   tower: { x: 80, z: 6925, yaw: 324, pitch: 4 },
   shelves: { x: 300, z: 6500, yaw: 0, pitch: -4 },
   canyon: { x: 120, z: 3870, yaw: 0, pitch: -8 },
+  caves: { x: 150, z: 2300, yaw: 0, pitch: 8 },
   spires: { x: 190, z: 1400, yaw: 0, pitch: 12 },
   arches: { x: 180, z: -1480, yaw: 0, pitch: 12 },
   dunes: { x: 180, z: -3850, yaw: 0, pitch: 4 },

@@ -20,6 +20,9 @@ const BEAM_SEGMENT_HIT_RADIUS = 1.15;
 
 // The eye on top is a small Arbiter: a black core with one opening, and the same crown (in the Arbiter's metres)
 const EYE_SCALE = 1 / 62;
+// High enough and with spikes short enough that none reaches the deck, whichever way it looks, nor the head of someone on it
+const EYE_ABOVE_DECK = 10;
+const EYE_SPIKES = 0.28;
 const EYE_LIVE_RANGE = 1500; // Beyond this it holds still
 const EYE_IDLE = new THREE.Color(0xff9a45);
 const EYE_ANGRY = new THREE.Color(0xff2414);
@@ -39,7 +42,7 @@ const TOWER_LAYOUT = [
   { id: 't7', x: -693, z: 4088 },
   { id: 't8', x: 501, z: 3239 },
   { id: 't10', x: 1126, z: 2164 },
-  { id: 't11', x: 607, z: 2167 },
+  { id: 't11', x: -650, z: 2250 },
   { id: 't12', x: -1649, z: 1591 },
   { id: 't13', x: -61, z: 713 },
   { id: 't14', x: 1082, z: 651 },
@@ -272,11 +275,11 @@ export class LaserTowerManager {
 
       // 4. The eye: laser emitter and what the player disables
       const eyeGroup = new THREE.Group();
-      eyeGroup.position.y = height + 4.2;
+      eyeGroup.position.y = height + EYE_ABOVE_DECK;
       eyeGroup.scale.setScalar(EYE_SCALE);
       eyeGroup.add(new THREE.Mesh(eye.coreGeo, towerMat));
-      const crown = new Crown(eyeGroup, true);
-      crown.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 1200);
+      const crown = new Crown(eyeGroup, { haze: true, reach: EYE_SPIKES });
+      crown.mesh.boundingSphere = new THREE.Sphere(new THREE.Vector3(), 700);
       crown.mesh.frustumCulled = true;
       const aperture = new THREE.Group();
       const lens = new THREE.Mesh(eye.lensGeo, eye.lensMat);
@@ -290,7 +293,7 @@ export class LaserTowerManager {
       const beacon = new THREE.Sprite(new THREE.SpriteMaterial({
         map: beaconGlow, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
       }));
-      beacon.position.set(cfg.x, baseY + height + 4.2, cfg.z);
+      beacon.position.set(cfg.x, baseY + height + EYE_ABOVE_DECK, cfg.z);
       this.scene.add(beacon);
 
       // 5. Thin High-Energy Laser Beam Mesh
@@ -298,7 +301,7 @@ export class LaserTowerManager {
       const beamMesh = new THREE.Mesh(beamGeo, beamMat);
       beamMesh.frustumCulled = false; // Its shape is only known to the shader
       beamMesh.visible = false;
-      const emitterPos = new THREE.Vector3(cfg.x, baseY + height + 4.2, cfg.z);
+      const emitterPos = new THREE.Vector3(cfg.x, baseY + height + EYE_ABOVE_DECK, cfg.z);
       const beamEnd = new THREE.Vector3();
       beamMesh.onBeforeRender = (_renderer, _scene, camera) => {
         beam.from.value.copy(emitterPos).applyMatrix4(camera.matrixWorldInverse);
@@ -422,11 +425,11 @@ export class LaserTowerManager {
     ];
   }
 
-  // Turns the eye: idle it sweeps the land, it stares at whoever it aims at, and hangs down once disabled
+  // Turns the eye: idle it sweeps the land, it stares at whoever it aims at, and droops once disabled
   _updateEye(t, i, dt, elapsed, player, horizDist, onTower) {
     if (horizDist > EYE_LIVE_RANGE && t.eyeSet) return;
     const aiming = t.state === 'CHARGING' || t.state === 'LOCKED_AIM' || t.state === 'FIRING';
-    if (t.disabled) _look.set(0.25, -1, 0.1);
+    if (t.disabled) _look.set(0.7, -0.34, 0.2);
     else if (aiming) _look.copy(t.aimPoint).sub(t.emitterPos);
     else if (onTower) {
       // Over the head of someone on the deck: its spikes would be in their face

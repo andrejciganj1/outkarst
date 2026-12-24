@@ -39,8 +39,8 @@ function spikeMaterial(haze) {
 }
 
 export class Crown {
-  // haze: for the small crowns on the towers, which stand in it
-  constructor(parent, haze = false) {
+  // haze: for the small crowns on the towers, which stand in it; reach: length of the spikes, 1 for the Arbiter's
+  constructor(parent, { haze = false, reach = 1 } = {}) {
     _geometry ??= spikeGeometry();
     const material = _materials[haze] ??= spikeMaterial(haze);
     this.heat = new THREE.Color(0x000000);
@@ -55,7 +55,7 @@ export class Crown {
         // Spread from just around the gaze to behind it; those in front are the longest, so the outline points
         theta: 0.6 + 1.32 * t ** 1.25,
         phi: i * 2.39996,
-        length: 940 - 720 * t ** 0.8 + ((i * 37) % 11) * 10,
+        length: (940 - 720 * t ** 0.8 + ((i * 37) % 11) * 10) * reach,
         width: 25 - 9 * t + ((i * 53) % 7) * 1.3,
         delay: 0.5 + ((i * 29) % 13) / 13, // Some answer at once, some lag
         gaze: new THREE.Quaternion(),

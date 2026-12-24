@@ -202,6 +202,54 @@ export class DreadAudio {
     });
   }
 
+  // A hard landing, strength 0..1: a thud that gets deeper and longer, then a crunch, a groan of pain and ringing ears
+  playFall(strength) {
+    if (!this.initialized || !this.ctx) return;
+    const { ctx } = this;
+    const now = ctx.currentTime;
+    const fade = (volume, at, length, attack = 0.004) => {
+      const g = ctx.createGain();
+      g.gain.setValueAtTime(0.0005, at);
+      g.gain.linearRampToValueAtTime(volume, at + attack);
+      g.gain.exponentialRampToValueAtTime(0.0005, at + length);
+      g.connect(this.master);
+      return g;
+    };
+    const tone = (type, from, to, volume, at, length, attack, through) => {
+      const osc = ctx.createOscillator();
+      osc.type = type;
+      osc.frequency.setValueAtTime(from, at);
+      osc.frequency.exponentialRampToValueAtTime(to, at + length);
+      const g = fade(volume, at, length, attack);
+      if (through) osc.connect(through).connect(g); else osc.connect(g);
+      osc.start(at);
+      osc.stop(at + length + 0.02);
+    };
+    const burst = (type, frequency, volume, at, length) => {
+      const noise = ctx.createBufferSource();
+      noise.buffer = this.noiseBuf;
+      const filter = ctx.createBiquadFilter();
+      filter.type = type;
+      filter.frequency.value = frequency;
+      noise.connect(filter).connect(fade(volume, at, length));
+      noise.start(at, Math.random() * 0.5);
+      noise.stop(at + length + 0.02);
+    };
+    tone('sine', 130 - 50 * strength, 26, 0.18 + 0.75 * strength, now, 0.18 + 0.6 * strength);
+    burst('lowpass', 420, 0.12 + 0.55 * strength, now, 0.12 + 0.3 * strength);
+    if (strength > 0.3) { // About 33m
+      for (const delay of [0.015, 0.05, 0.085]) burst('bandpass', 1300 + Math.random() * 1500, 0.5 * strength, now + delay, 0.035);
+      const throat = ctx.createBiquadFilter();
+      throat.type = 'lowpass';
+      throat.frequency.value = 620;
+      tone('sawtooth', 165, 88, 0.16 * strength, now + 0.12, 0.3 + 0.45 * strength, 0.05, throat);
+    }
+    if (strength > 0.55) { // About 105m
+      tone('sine', 3900, 3820, 0.05 * strength, now + 0.05, 1 + 3 * strength, 0.15);
+      for (const beat of [0.5, 0.72, 1.35, 1.57]) tone('sine', 62, 34, 0.45 * strength, now + beat, 0.2);
+    }
+  }
+
   /**
    * Colossal deep horn/groan when the Watcher's peripheral vision senses you
    * and it begins rotating its focus toward you!

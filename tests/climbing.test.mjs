@@ -34,8 +34,8 @@ function climb(x, y, z, yaw, { staminaAtGrab = null, maxStamina = 1, locked = fa
   return { player, climbed, rise: top - y, picks, maxPickDistance };
 }
 
-const WALL = [-514.6, 805.5, 6785.1, -114]; // 15m high, in the shelves
-const STEEP_WALL = [-446.1, 723.3, 6461, -167];
+const WALL = [-511, 1443.4, 6747.9, -125]; // 12m high, in the shelves
+const STEEP_WALL = [-472.1, 1205.6, 6131.2, -109];
 
 test('holding forward against a wall climbs it and ends standing on the ledge', () => {
   const { player, climbed, rise } = climb(...WALL);
@@ -80,7 +80,7 @@ test('running out of stamina lets go of the wall', () => {
 test('the camera stays out of the rock when climbing into an overhang', () => {
   const ray = new THREE.Raycaster(), chest = new THREE.Vector3(), dir = new THREE.Vector3();
   let frames = 0, through = 0;
-  climb(-462.5, 724.7, 6467.1, -166, { onFrame: ({ climber, position, camera }, rock) => {
+  climb(-502.9, 1185.1, 6082.4, -166, { onFrame: ({ climber, position, camera }, rock) => {
     if (!climber.active) return;
     frames++;
     chest.copy(position).y += 0.7;
@@ -121,7 +121,7 @@ test('the hook breaks out of canyon rock and sand, and holds elsewhere', () => {
     for (let f = 0; f < 5; f++) player.update(1 / 60);
     return { player, result };
   };
-  const canyon = fire(120, 708, 3870, 0);
+  const canyon = fire(120, findTopSurfaceY(120, 3870) + 0.5, 3870, 0);
   assert.equal(canyon.result, 'rock');
   assert.ok(!canyon.player.isGrappling && canyon.player.hook.visible);
   for (let f = 0; f < 60; f++) canyon.player.update(1 / 60);
