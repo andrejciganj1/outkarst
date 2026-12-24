@@ -463,6 +463,53 @@ export class DreadAudio {
     osc.stop(now + 0.38);
   }
 
+  // One falling or rising tone; the lime towers are made of these
+  _sweep({ type = 'square', from, to, time, gain, delay = 0, cutoff = 6000 }) {
+    if (!this.initialized || !this.ctx) return;
+    const now = this.ctx.currentTime + delay;
+    const osc = this.ctx.createOscillator();
+    osc.type = type;
+    osc.frequency.setValueAtTime(from, now);
+    osc.frequency.exponentialRampToValueAtTime(to, now + time);
+    const filter = this.ctx.createBiquadFilter();
+    filter.type = 'lowpass';
+    filter.frequency.value = cutoff;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(gain, now);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + time);
+    osc.connect(filter);
+    filter.connect(g);
+    g.connect(this.master);
+    osc.start(now);
+    osc.stop(now + time + 0.02);
+  }
+
+  playBoltCharge(kind) {
+    if (kind === 'hydra') for (let i = 0; i < 3; i++) this._sweep({ type: 'triangle', from: 170 + i * 60, to: 330 + i * 110, time: 0.34, gain: 0.16, delay: i * 0.33 });
+    else this._sweep({ type: 'sine', from: 300, to: 1250, time: 1.5, gain: 0.12 });
+  }
+
+  playBoltFire(kind, distance) {
+    const gain = 0.24 / (1 + distance / 180);
+    if (kind === 'hydra') this._sweep({ from: 900, to: 140, time: 0.17, gain, cutoff: 3200 });
+    else this._sweep({ type: 'sawtooth', from: 190, to: 620, time: 0.7, gain, cutoff: 1500 });
+  }
+
+  // A miss, close by
+  playBoltPass(distance) {
+    this._sweep({ type: 'sawtooth', from: 760, to: 210, time: 0.22, gain: 0.2 / (1 + distance / 4), cutoff: 1800 });
+  }
+
+  playBoltImpact(distance) {
+    if (distance < 160) this._sweep({ type: 'triangle', from: 210, to: 45, time: 0.3, gain: 0.3 / (1 + distance / 18), cutoff: 900 });
+  }
+
+  // Higher and faster as the shard comes closer
+  playHomingBeep(distance) {
+    const near = Math.max(0, 1 - distance / 400);
+    this._sweep({ type: 'sine', from: 720 + 700 * near, to: 700 + 680 * near, time: 0.08, gain: 0.07 + 0.09 * near });
+  }
+
   playTowerDisabled() {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;

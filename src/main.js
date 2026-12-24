@@ -5,6 +5,7 @@ import { Player } from './player.js';
 import { DreadAudio } from './audio.js';
 import { ShadowMinimap } from './minimap.js';
 import { ManaField, MANA_FOR_CLIMBING, MANA_FOR_FULL, MANA_FOR_HOOK, MANA_SITES, pointerPlace } from './mana.js';
+import { BoltTowerManager } from './boltTowers.js';
 import { LaserTowerManager } from './towers.js';
 import { createSky } from './sky.js';
 import { AbilityCard } from './abilityCard.js';
@@ -58,6 +59,7 @@ const sky = createSky(scene);
 let world = null;
 let watcher = null;
 let laserTowers = null;
+let boltTowers = null;
 let player = null;
 let mana = null;
 let minimap = null;
@@ -252,7 +254,7 @@ function saveProgress(label = 'PROGRESS SAVED', quiet = false) {
     distanceLeft: distLeft,
     player: player.getSaveState(),
     watcher: watcher.getSaveState(),
-    disabledTowers: laserTowers.getSaveState(),
+    disabledTowers: [...laserTowers.getSaveState(), ...boltTowers.getSaveState()],
     mana: mana.getSaveState(),
   };
   try {
@@ -273,6 +275,7 @@ function loadProgressAndPlay() {
   player.loadSaveState(save.player);
   watcher.loadSaveState(save.watcher);
   laserTowers.loadSaveState(save.disabledTowers || []);
+  boltTowers.loadSaveState(save.disabledTowers || []);
   runTime = save.runTime ?? 0;
   lastAutoSavePos.copy(player.position);
   beamFlash.style.opacity = '0';
@@ -300,6 +303,7 @@ function startOrResumeGame(isFreshReset = false) {
     player.reset();
     watcher.reset();
     laserTowers.reset();
+    boltTowers.reset();
     runTime = 0;
     lastAutoSavePos.copy(player.position);
     beamFlash.style.opacity = '0';
@@ -446,15 +450,16 @@ document.addEventListener('fullscreenchange', () => {
 
 function tryDisableTower() {
   if (gameState !== 'PLAYING') return false;
-  return laserTowers.disableNearbyTower({
-    onTowerDisabled: () => {
+  const callbacks = {
+    onTowerDisabled: (tower) => {
       audio.playTowerDisabled();
-      showSaveToast('LASER TOWER DISABLED');
+      showSaveToast(`${tower.name ?? 'LASER TOWER'} DISABLED`);
     },
-  });
+  };
+  return laserTowers.disableNearbyTower(callbacks) || boltTowers.disableNearbyTower(callbacks);
 }
 
-// Left-click while pointer-locked disables a nearby Laser Tower core, or fires the Grappling Hook!
+// Left-click while pointer-locked disables a nearby tower, or fires the Grappling Hook!
 window.addEventListener('mousedown', (e) => {
   if (gameState === 'CARD' && e.button === 0) return dismissCard();
   if (gameState !== 'PLAYING') return;
@@ -654,7 +659,7 @@ function updateHUD() {
   }
 
   // Tower disable interaction prompt & Speed Surge countdown
-  interactPrompt.classList.toggle('hidden', !laserTowers.nearbyDisableTower);
+  interactPrompt.classList.toggle('hidden', !(laserTowers.nearbyDisableTower || boltTowers.nearbyDisableTower));
   if (player.speedBoostTimer > 0) {
     boostBadge.textContent = `SPEED SURGE · ${player.speedBoostTimer.toFixed(1)}s`;
     boostBadge.classList.remove('hidden');
@@ -662,12 +667,13 @@ function updateHUD() {
     boostBadge.classList.add('hidden');
   }
 
-  // Vignette dread glow & lock-on flash (also pulses red when a Laser Tower is charging on you!)
+  // Vignette dread glow & lock-on flash (also pulses red when a tower is charging on you or a shard is after you!)
   const dangerGlow = Math.max(
     watcher.exposure * 0.55,
     watcher.state === 'TURNING' ? 0.45 : 0,
     watcher.lockProgress,
-    laserTowers.activeChargeLevel * 0.85
+    laserTowers.activeChargeLevel * 0.85,
+    boltTowers.activeChargeLevel * 0.85
   );
   if (dangerGlow > 0.05) {
     const rAlpha = Math.min(0.75, dangerGlow * 0.55);
@@ -732,6 +738,14 @@ function animate(frameTime = performance.now()) {
       onLaserChargeStart: () => audio.playLaserCharge(),
       onLaserFire: () => audio.playLaserFire(),
       onLaserHitPlayer: () => triggerCaught('STRUCK BY SENTINEL LASER'),
+    });
+    boltTowers.update(dt, elapsed, player, {
+      onCharge: (kind) => audio.playBoltCharge(kind),
+      onFire: (kind, distance) => audio.playBoltFire(kind, distance),
+      onPass: (distance) => audio.playBoltPass(distance),
+      onImpact: (distance) => audio.playBoltImpact(distance),
+      onHoming: (distance) => audio.playHomingBeep(distance),
+      onHit: () => triggerCaught('SHOT DOWN BY A SENTINEL TOWER'),
     });
 
     if (watcher.isExposed) openCardOnce('arbiter');
@@ -863,12 +877,15 @@ async function bootGame() {
   await nextFrame();
   watcher = new Watcher(scene, world);
 
-  setLoadingProgress(82, 'ARMING SENTINEL LASER TOWERS...');
+  setLoadingProgress(82, 'ARMING SENTINEL TOWERS...');
   await nextFrame();
   laserTowers = new LaserTowerManager(scene, world);
+  boltTowers = new BoltTowerManager(scene, world);
   player = new Player(camera, world, scene, DEBUG_SPAWN);
   laserTowers.update(0, 0, player); // Poses and lights them for the title screen...
   laserTowers.reset(); // ...without having aimed at anyone
+  boltTowers.update(0, 0, player);
+  boltTowers.reset();
   mana = new ManaField(scene, player);
   if (DEBUG_SPAWN?.manaCount > 0) {
     mana.loadSaveState(MANA_SITES.slice(0, DEBUG_SPAWN.manaCount).map((site) => site.id));
@@ -880,7 +897,7 @@ async function bootGame() {
   minimap = new ShadowMinimap(
     document.getElementById('minimap-canvas'),
     world.speedBuffs,
-    laserTowers.towers
+    [...laserTowers.towers, ...boltTowers.towers]
   );
 
   setLoadingProgress(100, 'READY (WEBGPU)');
@@ -926,7 +943,7 @@ async function bootGame() {
   if (DEBUG_HANDLE) {
     const { installDebugHandle } = await import('./debug.js');
     installDebugHandle({
-      world, watcher, laserTowers, player, mana, minimap, renderer, scene, camera, perf,
+      world, watcher, laserTowers, boltTowers, player, mana, minimap, renderer, scene, camera, perf,
       get gameState() { return gameState; },
     });
   }

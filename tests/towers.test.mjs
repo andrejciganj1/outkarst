@@ -8,16 +8,23 @@ globalThis.window ??= { addEventListener() {} };
 globalThis.document ??= { pointerLockElement: null };
 const { Player } = await import('../src/player.js');
 const { LaserTowerManager } = await import('../src/towers.js');
+const { BoltTowerManager } = await import('../src/boltTowers.js');
 
 // Regression: a deck over the last flight used to stop everyone just below the top, on every tower
 test('every tower can be walked up, from the ground to the top', () => {
   const solids = [];
-  const { towers } = new LaserTowerManager(new THREE.Scene(), { registerExtraSolids: (meshes) => solids.push(meshes) });
+  const world = { registerExtraSolids: (meshes) => solids.push(meshes) };
+  const towers = [...new LaserTowerManager(new THREE.Scene(), world).towers, ...new BoltTowerManager(new THREE.Scene(), world).towers];
   const R = 9.1; // Middle of the ramp
-  const path = [[-R - 10, R], [-R, R], [R, R], [R, -R], [-R, -R], [-R, R], [0, 0]];
+  const paths = {
+    laser: [[-R - 10, R], [-R, R], [R, R], [R, -R], [-R, -R], [-R, R], [0, 0]],
+    hydra: [[-R - 10, R], [-R, R], [R, R], [5.5, 3], [5.5, -5.5], [-5.5, -5.5]], // Up, and around the necks
+    spire: [[-R - 10, R], [-R, R], [R, R], [R, -R], [3, -5.8], [-5.8, -5.8]],
+  };
   const ray = new THREE.Raycaster();
   towers.forEach((tower, i) => {
     const { x, y, z } = tower;
+    const path = paths[tower.kind ?? 'laser'];
     const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
     const rock = buildCollisionChunks(cx - 1, cz - 1, 3)
       .filter((c) => c.positions).map((c) => new ChunkCollider(c.cx, c.cz, c.positions));
