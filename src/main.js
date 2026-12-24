@@ -313,8 +313,9 @@ function startOrResumeGame(isFreshReset = false) {
 }
 
 let viewAtCard = null;
+const CARDS_OFF = new URLSearchParams(window.location.search).get('cards') === '0'; // For tools/verify.mjs
 function openCard(name) {
-  if (gameState !== 'PLAYING') return; // Caught in this very frame
+  if (CARDS_OFF || gameState !== 'PLAYING') return; // Caught in this very frame
   const { x, y, z } = player.position;
   abilityCard.open(name, softGround(x, y, z));
   viewAtCard = [player.yaw, player.pitch];

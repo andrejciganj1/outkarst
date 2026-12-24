@@ -157,7 +157,7 @@ async function openPage(port) {
 }
 
 function sceneUrl(base, s) {
-  const q = new URLSearchParams({ debug: '1' });
+  const q = new URLSearchParams({ debug: '1', cards: '0' }); // Cards would cover the screenshots and stop the game
   if (s.x !== undefined) {
     for (const k of ['x', 'z', 'yaw', 'pitch']) q.set(k, s[k]);
     q.set('autostart', '1');
