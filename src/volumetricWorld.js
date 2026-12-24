@@ -12,7 +12,7 @@ import {
 import { GPUClipmapTerrain } from './gpuTerrain.js';
 import { createTerrainMaterial } from './terrainMaterial.js';
 import { addHaze } from './haze.js';
-import { caveCrystals, createTrailMarkers, crystalColor, setCrystalLight } from './crystals.js';
+import { caveCrystals, crystalColor, setCrystalLight } from './crystals.js';
 import { CollisionCache } from './collision.js';
 import { SpeedSurges } from './surge.js';
 import {
@@ -196,7 +196,6 @@ export function buildVolumetricWorld(scene, renderer) {
   }
   crystalInstMesh.instanceMatrix.needsUpdate = true;
   scene.add(crystalInstMesh);
-  scene.add(createTrailMarkers());
 
   const pooledCrystalLights = [];
   for (let i = 0; i < 3; i++) {
