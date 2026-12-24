@@ -1,6 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { mix, normalFlat, positionWorld, vec3 } from 'three/tsl';
-import { CAVE_TRAILS } from './caveTrails.js';
+import { mix, positionWorld, vec3 } from 'three/tsl';
 import { CAVES, cavernAt, sampleColumnContext, sampleWorldDensityWithColumn, tallCavernAt, WORLD_HALF_X } from './terrainMath.js';
 
 // Crystals light the caverns; the tunnels between them stay dark. How much of their light reaches the rock, and how much
@@ -105,27 +104,3 @@ export function fillCrystalTable(table, crystals, x, z) {
     }
   }
 }
-
-// Small golden shards along the trails, each leaning towards the next one: follow them and you get to the spires
-export function createTrailMarkers() {
-  const geometry = new THREE.ConeGeometry(0.2, 2, 4).translate(0, 0.6, 0);
-  const material = new THREE.MeshStandardNodeMaterial({ color: 0x1a1206, roughness: 0.3, flatShading: true });
-  material.emissiveNode = vec3(1, 0.56, 0.12).mul(normalFlat.dot(vec3(0.5, 0.35, 0.75)).mul(0.25).add(0.5));
-  const mesh = new THREE.InstancedMesh(geometry, material, CAVE_TRAILS.reduce((n, trail) => n + trail.length, 0));
-  mesh.frustumCulled = false;
-  const shard = new THREE.Object3D(), up = new THREE.Vector3(0, 1, 0), lean = new THREE.Vector3();
-  let i = 0;
-  for (const trail of CAVE_TRAILS) {
-    trail.forEach(([x, y, z], k) => {
-      const [ax, , az] = trail[Math.max(0, Math.min(k, trail.length - 2))], [bx, , bz] = trail[Math.min(k + 1, trail.length - 1)];
-      lean.set(bx - ax, 0, bz - az).normalize().setY(0.75).normalize();
-      shard.position.set(x - lean.z * 2, y, z + lean.x * 2); // Beside the way, not in it
-      shard.quaternion.setFromUnitVectors(up, lean);
-      shard.updateMatrix();
-      mesh.setMatrixAt(i++, shard.matrix);
-    });
-  }
-  return mesh;
-}
-
-export const nearTrail = ({ x, y, z }, within) => CAVE_TRAILS.some((trail) => trail.some((p) => Math.hypot(p[0] - x, p[1] - y, p[2] - z) < within));

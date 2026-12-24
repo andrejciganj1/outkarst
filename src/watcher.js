@@ -4,7 +4,7 @@ import { rockBetween } from './collision.js';
 import { BurningGround } from './burn.js';
 import { Crown } from './crown.js';
 import { createGlowTexture } from './glow.js';
-import { EYE, REACH_HIGH, watcherReach } from './sight.js';
+import { EYE, REACH } from './sight.js';
 import { findTopSurfaceY, raymarchWorldDensity } from './volumetricWorld.js';
 
 // Colossal Astral Prism ("THE ARBITER") suspended 1.92 km above the Northern Sanctum!
@@ -16,6 +16,7 @@ const SHADOW_MAX_AGE = 1; // Seconds; in case something else changed, such as th
 const BEAM_SHADOW_MARGIN = 1.35; // The beam's shadow map is this much wider than the beam, so it can turn a little before a redraw
 const SHADOW_ROCK_REACH = 2300; // Beyond this from the player no rock casts shadows (rings 0 to 2)
 
+const BEAM_RANGE = 13000; // It sweeps the canyons too, where it cannot see the player (REACH)
 const BEAM_HALF_ANGLE = 0.044;
 const BEAM_CATCH_ANGLE = 0.037;
 
@@ -200,7 +201,7 @@ export class Watcher {
     this.focusLight = new THREE.SpotLight(
       0xffe0a3,
       155000,
-      REACH_HIGH + 200,
+      BEAM_RANGE,
       BEAM_HALF_ANGLE * 1.12,
       0.26,
       0.84
@@ -210,7 +211,7 @@ export class Watcher {
     this.focusLight.shadow.mapSize.width = 2048;
     this.focusLight.shadow.mapSize.height = 2048;
     this.focusLight.shadow.camera.near = 1200; // Nothing stands closer; more would leave no precision for the far end
-    this.focusLight.shadow.camera.far = REACH_HIGH + 200;
+    this.focusLight.shadow.camera.far = BEAM_RANGE;
     this.focusLight.shadow.bias = -0.0008;
     this.focusLight.shadow.normalBias = 2.5;
     this.focusLight.shadow.focus = BEAM_SHADOW_MARGIN;
@@ -320,7 +321,7 @@ export class Watcher {
   }
 
   _raycastFocusBeam() {
-    const maxRange = REACH_HIGH + 200;
+    const maxRange = BEAM_RANGE;
     const hitDist = raymarchWorldDensity(EYE_POS, this.currentDir, 1200, maxRange, this._terrainHitPt);
     if (hitDist > 0) {
       this._beamHitPt.copy(this._terrainHitPt);
@@ -365,7 +366,7 @@ export class Watcher {
     this._updateSun(player.position, eyeToPlayerDir, elapsed);
     this.sunDirLight.intensity = Math.max(0.35, Math.min(1.65, 1.65 - (horizDistToEye / 20000) * 1.25));
 
-    const focusNearEnough = horizDistToEye < REACH_HIGH + 500;
+    const focusNearEnough = horizDistToEye < BEAM_RANGE + 300;
     this.focusLight.castShadow = focusNearEnough;
     this.focusLight.visible = focusNearEnough;
 
@@ -374,7 +375,7 @@ export class Watcher {
     const distToPlayer = dirToPlayer.length();
     dirToPlayer.divideScalar(distToPlayer);
 
-    this.inReach = horizDistToEye <= watcherReach(player.position.x, player.position.y, player.position.z);
+    this.inReach = horizDistToEye <= REACH;
     this.isExposed = this.inReach && this._checkLineOfSight(playerTarget);
     this.angleToPlayer = Math.acos(Math.max(-1, Math.min(1, this.currentDir.dot(dirToPlayer))));
 

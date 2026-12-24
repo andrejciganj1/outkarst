@@ -7,7 +7,6 @@ import { ShadowMinimap } from './minimap.js';
 import { ManaField, MANA_FOR_CLIMBING, MANA_FOR_FULL, MANA_FOR_HOOK, MANA_SITES, pointerPlace } from './mana.js';
 import { BoltTowerManager } from './boltTowers.js';
 import { LaserTowerManager } from './towers.js';
-import { nearTrail } from './crystals.js';
 import { createSky } from './sky.js';
 import { ResolutionControl } from './quality.js';
 
@@ -117,7 +116,6 @@ function clearHurt() {
   hurt.strength = 0;
   hurtOverlay.style.opacity = '0';
 }
-let trailShown = false; // The hint about the trails in the caves, once per visit
 
 const SAVE_KEY = 'outkarst_save_v6';
 
@@ -719,10 +717,6 @@ function animate(frameTime = performance.now()) {
     if (player.wallRefused) {
       player.wallRefused = false;
       if (saveToast.classList.contains('hidden')) showSaveToast(`CLIMBING NEEDS ${MANA_FOR_CLIMBING} MANA · YOU HAVE ${mana.count}`);
-    }
-    if (!trailShown && saveToast.classList.contains('hidden') && nearTrail(player.position, 14)) {
-      trailShown = true;
-      showSaveToast('GOLDEN SHARDS LEAN TOWARDS THE WAY OUT', 5000);
     }
     updateReturn(dt);
     mana.update(dt, elapsed, (count) => {

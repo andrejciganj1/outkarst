@@ -53,3 +53,10 @@ test('the minimap shows the shadows that hide the player', () => {
     assert.ok(wrong / seen < 0.05, `${wrong} of ${seen} cells wrong at ${x0},${z0}`);
   }
 });
+
+// Decided by the owner: no height rule, he starts seeing the player where the spires begin
+test('the Arbiter sees nobody before the spires', () => {
+  assert.equal(sightFlags(-2.7, 1187.8, 4957.8) & IN_REACH, 0, 'a high canyon peak');
+  assert.equal(sightFlags(0, 700, 1400) & IN_REACH, 0);
+  assert.equal(sightFlags(0, 700, 1300) & IN_REACH, IN_REACH);
+});
