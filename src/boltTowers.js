@@ -1,0 +1,428 @@
+import * as THREE from 'three/webgpu';
+import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
+import { BOLT_COLOR, Bolts, shardGeometry } from './bolts.js';
+import { rockBetween } from './collision.js';
+import { createGlowTexture } from './glow.js';
+import { CORE_HALF, lightMaterial, rampedBase, spikeGeometry, towerMaterials } from './towerParts.js';
+import { findTopSurfaceY } from './volumetricWorld.js';
+
+// Two kinds of tower whose shots take time to arrive, both lit in lime where laser towers are red.
+// Hydra: three heads take turns to spit straight bolts at where the player is going. Change direction, or take cover.
+// Broken spire: shards circle a needle in pieces; a few at a time come after the player and turn slowly. Break their
+// line of sight, or turn sharply when they are close.
+export const HYDRA = { range: 600, charge: 1.1, shots: 6, interval: 0.36, cooldown: 2.4, speed: 110 };
+export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 5, speed: 46, turnRate: 1.2, life: 17 };
+const FORGET_TIME = 0.5; // Out of sight this long, and a tower stops charging
+const LIVE_RANGE = 1500; // Beyond this it holds still
+const DRAW_RANGE = 3600;
+
+// Ids are stored in saves. Placed where the ramp can be walked up; none in the caves, nor in the crater, whose last run is
+// tuned to its laser towers (docs/WORLD-15KM.md)
+export const BOLT_TOWERS = [
+  { id: 'h0', kind: 'hydra', x: 280, z: 5024 },
+  { id: 'h1', kind: 'hydra', x: 140, z: 4086 },
+  { id: 'h2', kind: 'hydra', x: 980, z: 3431 },
+  { id: 's0', kind: 'spire', x: 980, z: 2831 },
+  { id: 'h3', kind: 'hydra', x: 369, z: 701 },
+  { id: 's1', kind: 'spire', x: 552, z: 165 },
+  { id: 'h4', kind: 'hydra', x: 140, z: -1569 },
+  { id: 's2', kind: 'spire', x: 140, z: -2507 },
+  { id: 'h5', kind: 'hydra', x: -420, z: -3214 },
+  { id: 's3', kind: 'spire', x: 280, z: -3869 },
+  { id: 'h6', kind: 'hydra', x: 980, z: -4576 },
+  { id: 's4', kind: 'spire', x: -700, z: -4838 },
+];
+
+const LIME = new THREE.Color(BOLT_COLOR);
+const SEAM = new THREE.Color(0x4f7a16);
+const HOT = new THREE.Color(0xf0ffd0);
+const OFF = new THREE.Color(0x07090c);
+const V = (x, y, z) => new THREE.Vector3(x, y, z);
+const _z = V(0, 0, 1);
+const _look = V(0, 0, 0);
+const _aim = V(0, 0, 0);
+const _turn = new THREE.Quaternion();
+const _back = new THREE.Quaternion();
+const _m = new THREE.Matrix4();
+const _p = V(0, 0, 0);
+
+// From the deck up. The lowest metres of a neck stay near the axis, so that someone on the deck can walk around them
+const NECKS = [
+  [V(-1.3, 0, 0.6), V(-2.6, 7, -0.5), V(-11, 15, 0), V(-12.5, 24, 3)],
+  [V(0.2, 0, -1.3), V(1.6, 10, -2.5), V(-2.5, 24, -3), V(1.5, 36, 2)],
+  [V(1.4, 0, 0.6), V(3, 6, 1), V(12, 10.5, 1.5), V(15, 18, 4)],
+];
+const MUZZLE = 4; // Metres in front of the middle of a head
+
+function neckGeometry(points, from, to) {
+  const curve = new THREE.CatmullRomCurve3(points), steps = 12, sides = 5;
+  const geometry = new THREE.TubeGeometry(curve, steps, 1, sides, false);
+  const { position } = geometry.attributes, centre = V(0, 0, 0);
+  for (let i = 0; i <= steps; i++) {
+    curve.getPointAt(i / steps, centre);
+    for (let j = 0; j <= sides; j++) {
+      const k = i * (sides + 1) + j;
+      _p.fromBufferAttribute(position, k).sub(centre).multiplyScalar(from + (to - from) * (i / steps)).add(centre);
+      position.setXYZ(k, _p.x, _p.y, _p.z);
+    }
+  }
+  const thorns = [];
+  for (let i = 2; i < 8; i++) {
+    curve.getPointAt(i / 8, centre);
+    thorns.push(spikeGeometry(centre.x, centre.y, centre.z, centre.x * 0.12, 0.6, -1, 5.6 - i * 0.4, 0.6).toNonIndexed());
+  }
+  return mergeGeometries([geometry.toNonIndexed(), ...thorns]);
+}
+
+function headGeometry() {
+  const skull = new THREE.OctahedronGeometry(2.1);
+  skull.scale(1, 0.9, 1.6);
+  const jaws = [0.5, 2.1, 3.7, 5.3].map((a) => spikeGeometry(Math.cos(a) * 1.5, Math.sin(a) * 1.5, 1, Math.cos(a) * 0.55, Math.sin(a) * 0.55, 1, 5.2, 0.6));
+  const horns = [-1, 1].map((s) => spikeGeometry(s * 1.2, 0.8, -1.4, s * 0.5, 0.6, -1, 5, 0.6));
+  return mergeGeometries([skull, ...[...jaws, ...horns].map((g) => g.toNonIndexed())]);
+}
+
+// The needle: [radius, height, sideways, turn] of each piece, from the deck up. Only the lowest one is within reach
+const PIECES = [[4.4, 11, 0, 0.1], [3.7, 11, 0.8, 0.5], [2.8, 11, -0.5, 0.9], [1.9, 17, 0.4, 1.3]];
+const PIECE_GAP = 1.8;
+const SHARDS = 7;
+const SHARD_ORBIT = 13;
+const SHARD_HEIGHT = 28; // Above the deck
+
+export class BoltTowerManager {
+  constructor(scene, world, layout = BOLT_TOWERS) {
+    this.world = world;
+    this.towers = [];
+    this.nearbyDisableTower = null;
+    this.activeChargeLevel = 0; // 0..1, how much danger the player is in right now
+    this._ray = new THREE.Raycaster();
+    this._tick = 0;
+    this._beep = 0;
+    this._canSee = (from, to) => this._sees(from, to, 0);
+    const materials = towerMaterials();
+    this.bolts = new Bolts(scene, world, materials.body);
+    this._kinds = { hydra: this._hydraParts(materials), spire: this._spireParts(materials) };
+    const glowMap = createGlowTexture();
+    layout.forEach((cfg) => this.towers.push(this._build(scene, cfg, materials, glowMap)));
+  }
+
+  _hydraParts(materials) {
+    const base = rampedBase(1);
+    const stump = new THREE.CylinderGeometry(2.6, 3.6, 5, 7);
+    stump.translate(0, base.height + 1.5, 0);
+    base.solids.push({ material: materials.body, geometry: stump });
+    return { ...base, necks: NECKS.map((points) => neckGeometry(points, 2.3, 0.8)), head: headGeometry(), throat: new THREE.SphereGeometry(0.95, 12, 8) };
+  }
+
+  _spireParts(materials) {
+    const base = rampedBase(2);
+    const pieces = PIECES.map(([radius, height, , turn], i) => {
+      const geometry = new THREE.CylinderGeometry(i === PIECES.length - 1 ? 0.05 : radius - 1, radius, height, 4);
+      geometry.rotateY(turn);
+      return geometry;
+    });
+    pieces[0].translate(0, base.height + PIECES[0][1] / 2 - 0.5, 0);
+    base.solids.push({ material: materials.body, geometry: pieces[0] });
+    return { ...base, pieces, core: new THREE.OctahedronGeometry(1), shard: shardGeometry() };
+  }
+
+  _build(scene, { id, kind, x, z }, materials, glowMap) {
+    const parts = this._kinds[kind];
+    const y = findTopSurfaceY(x, z) - 0.5;
+    const group = new THREE.Group();
+    group.position.set(x, y, z);
+    const light = new THREE.Color(), seamLight = new THREE.Color();
+    parts.decor ??= [
+      { geometry: mergeGeometries(parts.spikes), material: materials.body },
+      { geometry: mergeGeometries(parts.seams), material: materials.light, light: true },
+    ];
+    const add = (parent, geometry, material, shadow = true) => {
+      const mesh = new THREE.Mesh(geometry, material);
+      mesh.castShadow = mesh.receiveShadow = shadow;
+      parent.add(mesh);
+      return mesh;
+    };
+    const solidMeshes = parts.solids.map(({ geometry, material }) => add(group, geometry, material));
+    for (const part of parts.decor) add(group, part.geometry, part.material, !part.light).userData.light = seamLight;
+
+    // A slow warning light that shows for kilometres, as on the laser towers
+    const beacon = new THREE.Sprite(new THREE.SpriteMaterial({
+      map: glowMap, color: BOLT_COLOR, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+    }));
+    scene.add(beacon);
+
+    const tower = {
+      id, kind, x, y, z, group, solidMeshes, beacon, light, seamLight, parts,
+      rules: kind === 'hydra' ? HYDRA : SPIRE,
+      platformY: y + parts.height + 0.9,
+      shaft: { x, z, half: CORE_HALF + 0.4, bottom: y - 12, top: y + parts.height },
+      emitterPos: V(x, y + parts.height + (kind === 'hydra' ? 36 : SHARD_HEIGHT), z),
+      mapColor: '#b8ff3c',
+      name: kind === 'hydra' ? 'BLASTER TOWER' : 'MISSILE TOWER',
+      disabled: false, state: 'IDLE', timer: 0, fired: 0, unseen: 0, posed: false, lastSeen: V(0, 0, 0),
+    };
+    if (kind === 'hydra') this._addHeads(tower, add, materials);
+    else this._addNeedle(tower, add, materials);
+    scene.add(group);
+    group.updateMatrixWorld(true);
+    this.world.registerExtraSolids(solidMeshes, x, z, 55);
+    return tower;
+  }
+
+  _addHeads(tower, add, materials) {
+    const { parts, group, light } = tower;
+    this._throat ??= lightMaterial();
+    tower.heads = parts.necks.map((geometry, i) => {
+      const neck = new THREE.Group();
+      neck.position.y = parts.height;
+      add(neck, geometry, materials.body);
+      const head = new THREE.Group();
+      head.position.copy(NECKS[i][3]);
+      add(head, parts.head, materials.body);
+      const throat = add(head, parts.throat, this._throat, false);
+      throat.position.z = 3;
+      throat.userData.light = new THREE.Color().copy(light);
+      neck.add(head);
+      group.add(neck);
+      return { neck, head, throat, heat: 0 };
+    });
+  }
+
+  _addNeedle(tower, add, materials) {
+    const { parts, group, light } = tower;
+    this._core ??= lightMaterial();
+    let y = parts.height - 0.5 + PIECES[0][1];
+    tower.pieces = [];
+    PIECES.forEach(([radius, height, sideways], i) => {
+      if (i > 0) {
+        const core = add(group, parts.core, this._core, false); // The light in the gap below this piece
+        core.position.set(sideways / 2, y + PIECE_GAP / 2, 0);
+        core.scale.setScalar(radius * 0.42);
+        core.userData.light = light;
+        y += PIECE_GAP;
+        const piece = add(group, parts.pieces[i], materials.body);
+        piece.position.set(sideways, y + height / 2, 0);
+        tower.pieces.push({ piece, y: piece.position.y });
+        y += height;
+      }
+    });
+    tower.shards = Array.from({ length: SHARDS }, (_, i) => {
+      const mesh = add(group, parts.shard, materials.body);
+      const collar = add(mesh, parts.core, this._core, false); // Brightens while the tower charges
+      collar.scale.set(0.8, 0.8, 0.5);
+      collar.userData.light = light;
+      return { mesh, i, grown: 1 };
+    });
+  }
+
+  // Rock, or any other tower. skip: metres around the source that never count
+  _sees(from, to, skip) {
+    if (rockBetween(this.world.collision, from, to, skip)) return false;
+    const solids = this.world.getExtraSolidsBetween(from, to);
+    if (solids.length === 0) return true;
+    const distance = _look.copy(from).sub(to).length();
+    this._ray.set(to, _look.divideScalar(distance));
+    this._ray.near = 0.25;
+    this._ray.far = Math.max(0.25, distance - skip);
+    return this._ray.intersectObjects(solids, false).length === 0;
+  }
+
+  _muzzle(t, shot, out) {
+    if (t.kind === 'hydra') return t.heads[shot % 3].head.localToWorld(out.set(0, 0, MUZZLE));
+    return t.shards[this._nextShard(t)].mesh.getWorldPosition(out);
+  }
+
+  // The ready shard that is nearest to the player, so that none flies through the needle
+  _nextShard(t) {
+    let best = 0, least = Infinity;
+    for (const { mesh, i, grown } of t.shards) {
+      const d = mesh.getWorldPosition(_p).distanceToSquared(t.lastSeen) + (grown < 1 ? 1e9 : 0);
+      if (d < least) { least = d; best = i; }
+    }
+    return best;
+  }
+
+  _fire(t, player, callbacks) {
+    const { rules } = t;
+    const from = this._muzzle(t, t.fired, V(0, 0, 0));
+    _aim.copy(t.lastSeen);
+    if (t.kind === 'hydra') {
+      // Between where the player is and where they will be when it arrives, so that running straight on is no way out
+      const time = from.distanceTo(_aim) / rules.speed;
+      _aim.addScaledVector(t.lastVelocity, time * (0.35 + Math.random() * 0.75));
+      const angle = Math.random() * Math.PI * 2, off = Math.random() * 1.8;
+      _aim.x += Math.cos(angle) * off;
+      _aim.z += Math.sin(angle) * off;
+      t.heads[t.fired % 3].heat = 1.6;
+      this.bolts.launch({ from, dir: _aim.sub(from), speed: rules.speed, life: 8, owner: t });
+    } else {
+      const shard = t.shards[this._nextShard(t)];
+      shard.grown = 0;
+      _aim.sub(from).normalize();
+      _aim.y += 0.25; // Rises first, then bends down
+      this.bolts.launch({ from, dir: _aim, speed: rules.speed, life: rules.life, turnRate: rules.turnRate, owner: t });
+    }
+    t.fired++;
+    callbacks?.onFire?.(t.kind, from.distanceTo(player.position));
+  }
+
+  _think(t, i, dt, player, head, distance, onTower, callbacks) {
+    const { rules } = t;
+    t.timer += dt;
+    if (t.state === 'COOLDOWN') {
+      if (t.timer >= rules.cooldown) this._enter(t, 'IDLE');
+      return;
+    }
+    const near = distance <= rules.range + (t.state === 'IDLE' ? 0 : 60) && !onTower;
+    if (t.state === 'IDLE' && (!near || ((this._tick + i) & 3) !== 0)) return;
+    // The heads look in turn: what hides the player from one may not hide them from another
+    const source = t.kind === 'hydra' ? t.heads[(this._tick >> 2) % 3].head.getWorldPosition(V(0, 0, 0)) : t.emitterPos;
+    if (near && (t.state === 'IDLE' || (this._tick & 1) === 0)) {
+      if (this._sees(source, head, 14)) {
+        t.unseen = 0;
+        t.lastSeen.copy(head);
+        (t.lastVelocity ??= V(0, 0, 0)).copy(player.velocity);
+        if (t.state === 'IDLE') {
+          this._enter(t, 'CHARGING');
+          callbacks?.onCharge?.(t.kind);
+        }
+        return;
+      }
+    }
+    if (t.state === 'IDLE') return;
+    t.unseen += dt;
+    if (t.state === 'CHARGING' && (t.unseen > FORGET_TIME || !near)) this._enter(t, 'IDLE');
+  }
+
+  _enter(t, state) {
+    t.state = state;
+    t.timer = 0;
+    if (state !== 'COOLDOWN') t.fired = 0;
+    t.unseen = 0;
+  }
+
+  _pose(t, i, dt, elapsed) {
+    const aiming = t.state === 'CHARGING' || t.state === 'FIRING';
+    const k = t.posed ? 1 - Math.exp(-dt * (aiming ? 7 : 1.5)) : 1;
+    const charge = t.state === 'CHARGING' ? Math.min(1, t.timer / t.rules.charge) : t.state === 'FIRING' ? 1 : 0;
+    t.seamLight.copy(t.disabled ? OFF : SEAM);
+    t.light.copy(t.disabled ? OFF : LIME).multiplyScalar(0.7 + 0.8 * charge);
+    if (t.kind === 'hydra') {
+      t.heads.forEach((h, n) => {
+        const sway = t.disabled ? 0 : Math.sin(elapsed * 0.6 + i + n * 2.1) * 0.035;
+        h.neck.rotation.set(t.disabled ? 0.05 : sway * 0.7, 0, sway);
+        if (t.disabled) _look.set(NECKS[n][3].x * 0.05, -1, 0.5);
+        else if (aiming) _look.copy(t.lastSeen).sub(h.head.getWorldPosition(_p));
+        else {
+          const a = Math.sin(elapsed * 0.2 + i * 2 + n * 2.6) * 1.6 + n * 2.1 + i;
+          _look.set(Math.sin(a), -0.25, Math.cos(a));
+        }
+        _turn.setFromRotationMatrix(_m.lookAt(_look, _p.set(0, 0, 0), h.head.up)); // Upright, unlike the shortest turn from +Z
+        h.head.quaternion.slerp(_turn, k);
+        h.heat = Math.max(h.heat * Math.exp(-dt * 7), 0);
+        const lit = h.throat.userData.light.copy(LIME).lerp(HOT, Math.min(1, h.heat));
+        if (t.disabled) lit.copy(OFF);
+        else lit.multiplyScalar(0.35 + 0.9 * charge + h.heat);
+        h.throat.scale.setScalar(0.7 + 0.45 * charge + 0.3 * h.heat);
+      });
+    } else {
+      const drop = t.disabled ? 1 : 0;
+      t.pieces.forEach(({ piece, y }, n) => { piece.position.y += ((drop ? y - PIECE_GAP * 0.9 * (n + 1) : y + Math.sin(elapsed * 1.1 + n + i) * 0.3) - piece.position.y) * (t.posed ? 1 - Math.exp(-dt * 3) : 1); });
+      for (const s of t.shards) {
+        if (t.state !== 'FIRING') s.grown = Math.min(1, s.grown + dt / (t.rules.cooldown * 0.9));
+        const a = (s.i / SHARDS) * Math.PI * 2 + elapsed * 0.55;
+        _p.set(Math.cos(a) * SHARD_ORBIT, t.parts.height + SHARD_HEIGHT + Math.sin(s.i * 2.2) * 4, Math.sin(a) * SHARD_ORBIT);
+        if (t.disabled) _p.set(Math.cos(s.i * 0.9) * 5.6, t.parts.height + 0.6, Math.sin(s.i * 0.9) * 5.6); // Fallen on the deck
+        if (t.posed) s.mesh.position.lerp(_p, t.disabled ? 1 - Math.exp(-dt * 3) : 1);
+        else s.mesh.position.copy(_p);
+        s.mesh.scale.setScalar(Math.max(0.001, s.grown));
+        _look.set(Math.cos(a), t.disabled ? 0 : 0.35, Math.sin(a)).normalize();
+        _back.setFromUnitVectors(_z, _look);
+        if (aiming) {
+          _look.copy(t.lastSeen).sub(t.group.position).sub(s.mesh.position).normalize();
+          _back.slerp(_turn.setFromUnitVectors(_z, _look), charge);
+        }
+        s.mesh.quaternion.slerp(_back, t.posed ? 1 - Math.exp(-dt * 8) : 1);
+      }
+    }
+    t.posed = true;
+  }
+
+  disableNearbyTower(callbacks) {
+    const t = this.nearbyDisableTower;
+    if (!t || t.disabled) return false;
+    t.disabled = true;
+    this._enter(t, 'IDLE');
+    callbacks?.onTowerDisabled?.(t);
+    return true;
+  }
+
+  getSaveState() {
+    return this.towers.filter((t) => t.disabled).map((t) => t.id);
+  }
+
+  loadSaveState(disabledIds) {
+    const set = new Set(disabledIds || []);
+    this.bolts.clear();
+    this.activeChargeLevel = 0;
+    for (const t of this.towers) {
+      t.disabled = set.has(t.id);
+      this._enter(t, 'IDLE');
+      t.posed = false; // Take the new pose at once
+      for (const s of t.shards ?? []) s.grown = 1;
+    }
+  }
+
+  reset() {
+    this.loadSaveState([]);
+  }
+
+  update(dt, elapsed, player, callbacks) {
+    this._tick++;
+    this.nearbyDisableTower = null;
+    this.activeChargeLevel = 0;
+    const head = player.getVisibilityPoint();
+    this.towers.forEach((t, i) => {
+      const distance = Math.hypot(player.position.x - t.x, player.position.z - t.z);
+      const blink = Math.max(0, Math.sin(elapsed * 1.5 + i * 2.4)) ** 6;
+      const { beacon } = t;
+      if (t.kind === 'hydra') t.heads[1].head.localToWorld(beacon.position.set(0, 0, 3.4));
+      else beacon.position.copy(t.emitterPos);
+      beacon.scale.setScalar(Math.max(6, distance * 0.0075));
+      beacon.material.opacity = (t.disabled ? 0 : 0.25 + 0.65 * blink) * Math.exp(-distance / 9000);
+      t.group.visible = distance < DRAW_RANGE;
+      if (!t.group.visible) return;
+
+      const onTower = distance < 16 && player.position.y > t.y + 3;
+      if (distance < LIVE_RANGE || !t.posed) this._pose(t, i, dt, elapsed);
+      if (t.disabled) return;
+      if (distance < 9.5 && player.position.y >= t.platformY - 2.5) this.nearbyDisableTower = t;
+      this._think(t, i, dt, player, head, distance, onTower, callbacks);
+      if (t.state === 'CHARGING') {
+        this.activeChargeLevel = Math.max(this.activeChargeLevel, Math.min(1, t.timer / t.rules.charge));
+        if (t.timer >= t.rules.charge) this._enter(t, 'FIRING');
+      }
+      if (t.state === 'FIRING') {
+        this.activeChargeLevel = Math.max(this.activeChargeLevel, 0.6);
+        if (onTower) this._enter(t, 'COOLDOWN');
+        else if (t.timer >= t.fired * t.rules.interval) {
+          this._fire(t, player, callbacks);
+          if (t.fired >= t.rules.shots) this._enter(t, 'COOLDOWN');
+        }
+      }
+    });
+
+    const nearest = this.bolts.update(dt, head, {
+      canSee: this._canSee, onHit: callbacks?.onHit, onPass: callbacks?.onPass, onImpact: callbacks?.onImpact,
+    });
+    // Faster beeps as a shard closes in: the player is often looking the other way
+    if (nearest < Infinity) {
+      this.activeChargeLevel = Math.max(this.activeChargeLevel, 1 - nearest / 260);
+      this._beep -= dt;
+      if (this._beep <= 0) {
+        this._beep = Math.min(0.9, 0.12 + nearest / 380);
+        callbacks?.onHoming?.(nearest);
+      }
+    } else this._beep = 0;
+  }
+}

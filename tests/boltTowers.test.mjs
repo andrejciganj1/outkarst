@@ -1,0 +1,105 @@
+import assert from 'node:assert/strict';
+import { test } from 'node:test';
+import * as THREE from 'three/webgpu';
+import { CollisionCache } from '../src/collision.js';
+import { MANA_SITES } from '../src/mana.js';
+
+globalThis.window ??= { addEventListener() {} };
+globalThis.document ??= { pointerLockElement: null };
+const { BOLT_TOWERS, BoltTowerManager } = await import('../src/boltTowers.js');
+const { LaserTowerManager } = await import('../src/towers.js');
+
+const DT = 1 / 60;
+
+// One tower over a flat plain, and a player 200m away. move(player, time) sets the velocity
+function duel(kind, { move = () => {}, sees = () => true, seconds = 14 } = {}) {
+  const world = {
+    registerExtraSolids() {}, getExtraSolidsBetween: () => [], collision: new CollisionCache(() => ({ postMessage() {} })),
+  };
+  const manager = new BoltTowerManager(new THREE.Scene(), world, [{ id: 'q', kind, x: 140, z: 4086 }]);
+  const [tower] = manager.towers;
+  const ground = tower.y;
+  let time = 0;
+  manager._sees = manager._canSee = () => sees(time);
+  manager.bolts._freeAlong = (bolt, max) => {
+    const free = bolt.dir.y < 0 ? (bolt.pos.y - ground) / -bolt.dir.y : Infinity;
+    return free < max ? Math.max(0, free) : Infinity;
+  };
+  const position = new THREE.Vector3(340, ground, 4086), velocity = new THREE.Vector3();
+  const player = { position, velocity, getVisibilityPoint: () => position.clone().setY(ground + 1.5) };
+  const result = { fired: 0, hits: 0, manager, tower, player };
+  for (; time < seconds; time += DT) {
+    move(player, time, manager);
+    position.addScaledVector(velocity, DT);
+    manager.update(DT, time, player, { onFire: () => result.fired++, onHit: () => result.hits++ });
+    if (result.hits) break;
+  }
+  return result;
+}
+
+const nearestShard = ({ list }, position) => Math.min(Infinity, ...list.filter((b) => b.homing).map((b) => b.pos.distanceTo(position)));
+
+test('both kinds of tower hit someone who stands still', () => {
+  for (const kind of ['hydra', 'spire']) {
+    const { fired, hits } = duel(kind);
+    assert.ok(fired > 0 && hits === 1, `${kind}: ${fired} shots, ${hits} hits`);
+  }
+});
+
+test('changing direction every second makes the bolts of a hydra miss', () => {
+  let hits = 0;
+  for (let run = 0; run < 20; run++) hits += duel('hydra', { move: ({ velocity }, t) => velocity.set(0, 0, Math.floor(t) % 2 ? 15 : -15), seconds: 5.5 }).hits;
+  assert.ok(hits <= 3, `${hits} of 20 volleys hit`);
+});
+
+test('a shard follows someone who runs straight on, and misses after a sharp turn at the last moment', () => {
+  const straight = duel('spire', { move: ({ velocity }) => velocity.set(0, 0, 15) });
+  assert.equal(straight.hits, 1);
+  let way = 1, turned = false;
+  const dodging = duel('spire', {
+    seconds: 13,
+    move: ({ position, velocity }, t, { bolts }) => {
+      const near = nearestShard(bolts, position);
+      if (near < 45 && !turned) { way = -way; turned = true; }
+      if (near > 70) turned = false;
+      velocity.set(0, 0, 15 * way);
+    },
+  });
+  assert.ok(dodging.fired >= 3);
+  assert.equal(dodging.hits, 0);
+});
+
+test('a shard that loses sight of the player flies on straight', () => {
+  const { fired, hits, manager } = duel('spire', {
+    sees: (t) => t < 3.2, seconds: 8, move: ({ velocity }, t) => velocity.set(0, 0, t < 3.2 ? 0 : 15),
+  });
+  assert.ok(fired >= 3);
+  assert.equal(hits, 0);
+  assert.ok(manager.bolts.list.every((bolt) => !bolt.homing));
+});
+
+test('disabling a tower stops it and its shards, and is saved', () => {
+  const { manager, tower, player } = duel('spire', { seconds: 3 });
+  assert.ok(manager.bolts.list.some((bolt) => bolt.homing));
+  player.position.set(tower.x + 6, tower.platformY - 0.9, tower.z);
+  manager.update(DT, 3, player);
+  assert.equal(manager.nearbyDisableTower, tower);
+  assert.ok(manager.disableNearbyTower());
+  manager.update(DT, 3, player);
+  assert.ok(manager.bolts.list.every((bolt) => !bolt.homing));
+  assert.deepEqual(manager.getSaveState(), ['q']);
+  manager.reset();
+  assert.deepEqual(manager.getSaveState(), []);
+  manager.loadSaveState(['t0', 'q']); // Saves hold the laser towers in the same list
+  assert.ok(tower.disabled);
+  assert.equal(manager.bolts.list.length, 0);
+});
+
+test('towers have their own ids and keep clear of each other and of mana', () => {
+  const { towers } = new LaserTowerManager(new THREE.Scene(), { registerExtraSolids() {} });
+  const all = [...towers, ...BOLT_TOWERS];
+  assert.equal(new Set(all.map((t) => t.id)).size, all.length);
+  for (const t of BOLT_TOWERS) {
+    for (const o of [...all, ...MANA_SITES]) if (o.id !== t.id) assert.ok(Math.hypot(o.x - t.x, o.z - t.z) > 90, `${t.id} is too close to ${o.id}`);
+  }
+});

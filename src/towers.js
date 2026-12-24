@@ -7,6 +7,7 @@ import { rockAlong, rockBetween } from './collision.js';
 import { Crown } from './crown.js';
 import { createGlowTexture } from './glow.js';
 import { addHaze } from './haze.js';
+import { CORE_HALF, rampedBase, spikeGeometry, towerMaterials } from './towerParts.js';
 import { findTopSurfaceY } from './volumetricWorld.js';
 
 export const TOWER_RANGE = 1000; // 1.0 km laser engagement range
@@ -141,114 +142,26 @@ export class LaserTowerManager {
   }
 
   _buildTowers() {
-    const towerMat = addHaze(new THREE.MeshStandardNodeMaterial({
-      color: 0x1d1f29,
-      roughness: 0.5,
-      metalness: 0.2,
-      flatShading: true,
-      shadowSide: THREE.DoubleSide,
-    }));
-
-    const rampMat = addHaze(new THREE.MeshStandardNodeMaterial({
-      color: 0x343743, // The way up is a little lighter than the rest
-      roughness: 0.75,
-      metalness: 0.2,
-      flatShading: true,
-      shadowSide: THREE.DoubleSide,
-    }));
-
-    const platformMat = addHaze(new THREE.MeshStandardNodeMaterial({
-      color: 0x272a35,
-      roughness: 0.6,
-      metalness: 0.25,
-      flatShading: true,
-    }));
-
-    // Shared geometries across all towers (20x less GPU memory & faster boot!)
-    const height = 24;
-    const coreHalf = 7.0;
-    const rampWidth = 4.2;
-    const rampRun = coreHalf * 2; // 14.0m exact span between corner landings!
-    const rampRise = height / 4;  // 6.0m per side (~23 deg gentle slope)
-    const rampLen = Math.hypot(rampRun, rampRise);
-    const rampSlopeAngle = Math.atan2(rampRise, rampRun);
-    const R = coreHalf + rampWidth * 0.5; // 9.1m centerline radius
-    const entryLen = 26;
-    const entrySlope = 0.26; // ~15 deg easy walk-on slope
-
+    const { solids, spikes, seams, height } = rampedBase(4);
+    const { body: towerMat, light: seamMat } = towerMaterials();
+    // Horns around the deck, except on the corner where the ramp arrives. Not solid, like the thorns
+    const h = CORE_HALF - 0.5;
+    for (const [x, z] of [[h, h], [h, -h], [-h, -h]]) {
+      spikes.push(
+        spikeGeometry(x, height - 1, z, x * 0.05, 1, z * 0.05, 17, 1.1),
+        spikeGeometry(x, height - 1, z, x * 0.13, 1, z * 0.05, 9, 0.8),
+        spikeGeometry(x, height - 1, z, x * 0.05, 1, z * 0.13, 7, 0.8),
+      );
+    }
+    // Shared by all towers, like everything built here
+    const decor = [
+      { geometry: mergeGeometries(spikes), material: towerMat, shadow: true },
+      { geometry: mergeGeometries(seams), material: seamMat, shadow: false },
+    ];
     const beamGeo = createBeamGeometry();
-
-    const shaftGeo = new THREE.BoxGeometry(coreHalf * 2, height + 11, coreHalf * 2); // Ends inside the deck: level with it, the two flicker
-    const topDeckGeo = new THREE.BoxGeometry(coreHalf * 2 + 0.8, 1.4, coreHalf * 2 + 0.8);
-    const landingGeo = new THREE.BoxGeometry(rampWidth + 0.8, 1.2, rampWidth + 0.8);
-    const rampGeo = new THREE.BoxGeometry(rampLen + 0.6, 1.1, rampWidth + 0.6);
-    const topBridgeGeo = new THREE.BoxGeometry(rampWidth + 2.0, 1.4, rampWidth + 2.0);
-    const entryRampGeo = new THREE.BoxGeometry(entryLen, 2.0, rampWidth + 0.8);
     const eye = this._eyeParts();
     const impactGeo = new THREE.SphereGeometry(1.15, 10, 10);
     const beaconGlow = createGlowTexture();
-
-    const sides = [
-      { x: 0, z: R, rotY: 0, landX: R, landZ: R },               // Flight 0 (South): SW -> SE
-      { x: R, z: 0, rotY: Math.PI / 2, landX: R, landZ: -R },    // Flight 1 (East):  SE -> NE
-      { x: 0, z: -R, rotY: Math.PI, landX: -R, landZ: -R },      // Flight 2 (North): NE -> NW
-      { x: -R, z: 0, rotY: -Math.PI / 2, landX: -R, landZ: R },  // Flight 3 (West):  NW -> SW Top
-    ];
-
-    // The solid parts are the same on every tower, so they are built once and merged into one mesh per material
-    const solidParts = new THREE.Group();
-    {
-      const group = solidParts;
-      // 1. Solid central tower shaft (14m x 14m)
-      const shaft = new THREE.Mesh(shaftGeo, towerMat);
-      shaft.position.y = height * 0.5 - 6.5;
-      group.add(shaft);
-
-      // 2. Top lookout platform
-      const topDeck = new THREE.Mesh(topDeckGeo, platformMat);
-      topDeck.position.y = height - 0.7;
-      group.add(topDeck);
-
-      // 3. Clean, non-overlapping 4-sided Exterior Spiral Ramp
-      const startLanding = new THREE.Mesh(landingGeo, platformMat);
-      startLanding.position.set(-R, -0.6, R);
-      group.add(startLanding);
-
-      for (let s = 0; s < 4; s++) {
-        const sd = sides[s];
-        const segBaseY = s * rampRise;
-
-        const ramp = new THREE.Mesh(rampGeo, rampMat);
-        ramp.position.set(sd.x, segBaseY + rampRise * 0.5 - 0.45, sd.z);
-        ramp.rotation.order = 'YXZ';
-        ramp.rotation.y = sd.rotY;
-        ramp.rotation.z = rampSlopeAngle;
-            group.add(ramp);
-
-        const landing = new THREE.Mesh(landingGeo, platformMat);
-        landing.position.set(sd.landX, segBaseY + rampRise - 0.64, sd.landZ); // Just below the decks it overlaps
-            group.add(landing);
-      }
-
-      const topBridge = new THREE.Mesh(topBridgeGeo, platformMat);
-      // Beside the last landing, clear of the last flight: over the flight it is a step nobody can walk up
-      topBridge.position.set(-coreHalf + 3.2, height - 0.72, R - 0.5);
-      group.add(topBridge);
-
-      const entryRamp = new THREE.Mesh(entryRampGeo, rampMat);
-      entryRamp.position.set(
-        -R - rampWidth * 0.5 - Math.cos(entrySlope) * entryLen * 0.5 + 0.5,
-        -Math.sin(entrySlope) * entryLen * 0.5 - 0.6,
-        R
-      );
-      entryRamp.rotation.z = entrySlope;
-      group.add(entryRamp);
-    }
-    const decor = this._decor(towerMat, { height, coreHalf, R, rampWidth, rampRise, rampRun, rampSlopeAngle, sides });
-    const solids = [towerMat, rampMat, platformMat].map((material) => {
-      const parts = solidParts.children.filter((mesh) => mesh.material === material);
-      return { material, geometry: mergeGeometries(parts.map((mesh) => { mesh.updateMatrix(); return mesh.geometry.clone().applyMatrix4(mesh.matrix); })) };
-    });
 
     for (let i = 0; i < TOWER_LAYOUT.length; i++) {
       const cfg = TOWER_LAYOUT[i];
@@ -332,7 +245,7 @@ export class LaserTowerManager {
         emitterPos,
         beamEnd,
         platformY: baseY + height + 0.9,
-        shaft: { x: cfg.x, z: cfg.z, half: coreHalf + 0.4, bottom: baseY - 12, top: baseY + height }, // What hides the player on the minimap
+        shaft: { x: cfg.x, z: cfg.z, half: CORE_HALF + 0.4, bottom: baseY - 12, top: baseY + height }, // What hides the player on the minimap
         group,
         crown,
         aperture,
@@ -374,56 +287,6 @@ export class LaserTowerManager {
       funnelGeo,
       funnelMat: addHaze(new THREE.MeshStandardNodeMaterial({ color: 0x07080c, roughness: 0.55, metalness: 0.5, side: THREE.DoubleSide })),
     };
-  }
-
-  // Horns, thorns and glowing seams. Not solid: all of it is out of the player's way
-  _decor(material, { height, coreHalf, R, rampWidth, rampRise, rampRun, rampSlopeAngle, sides }) {
-    const spikes = [], seams = [];
-    const up = new THREE.Vector3(0, 1, 0), dir = new THREE.Vector3(), m = new THREE.Matrix4(), q = new THREE.Quaternion(), one = new THREE.Vector3(1, 1, 1);
-    const spike = (x, y, z, dx, dy, dz, length, width) => {
-      const geometry = new THREE.ConeGeometry(width, length, 4);
-      geometry.translate(0, length / 2, 0);
-      q.setFromUnitVectors(up, dir.set(dx, dy, dz).normalize());
-      spikes.push(geometry.applyMatrix4(m.compose(new THREE.Vector3(x, y, z), q, one)));
-    };
-    // Around the deck, except on the corner where the ramp arrives
-    const h = coreHalf - 0.5;
-    for (const [x, z] of [[h, h], [h, -h], [-h, -h]]) {
-      spike(x, height - 1, z, x * 0.05, 1, z * 0.05, 17, 1.1);
-      spike(x, height - 1, z, x * 0.13, 1, z * 0.05, 9, 0.8);
-      spike(x, height - 1, z, x * 0.05, 1, z * 0.13, 7, 0.8);
-    }
-    // Out of the outer corners of the ramp
-    const edge = R + rampWidth * 0.5;
-    sides.forEach(({ landX, landZ }, s) => {
-      const sx = Math.sign(landX), sz = Math.sign(landZ), y = (s + 1) * rampRise - 1;
-      spike(sx * edge, y, sz * edge, sx, 0.55, sz, 9, 0.85);
-      spike(sx * edge, y - 0.4, sz * (edge - 1.6), sx, 0.15, sz * 0.4, 6, 0.6);
-      spike(sx * (edge - 1.6), y - 0.4, sz * edge, sx * 0.4, 0.15, sz, 6, 0.6);
-    });
-    // Light through a crack along the outside of each flight, which also shows the way up
-    sides.forEach(({ x, z, rotY }, s) => {
-      const geometry = new THREE.BoxGeometry(Math.hypot(rampRun, rampRise) - 3, 0.14, 0.1);
-      geometry.rotateZ(rampSlopeAngle);
-      geometry.translate(0, s * rampRise + rampRise / 2 - 0.5, rampWidth / 2 + 0.3);
-      seams.push(geometry.applyMatrix4(m.makeRotationY(rotY).setPosition(x, 0, z)));
-    });
-    // Broken slits in the walls
-    for (let side = 0; side < 4; side++) {
-      for (const [x, y, length] of [[-3.1, 4, 9], [-2.7, 14.5, 7], [2.2, 8.5, 6], [2.6, 17, 8]]) {
-        const geometry = new THREE.BoxGeometry(0.16, length, 0.1);
-        geometry.rotateZ(x * 0.012);
-        geometry.translate(x, y, coreHalf);
-        seams.push(geometry.applyMatrix4(m.makeRotationY((side * Math.PI) / 2)));
-      }
-    }
-    const seamMat = new THREE.MeshBasicNodeMaterial();
-    seamMat.colorNode = uniform(new THREE.Color()).onObjectUpdate(({ object }) => object.userData.light);
-    addHaze(seamMat);
-    return [
-      { geometry: mergeGeometries(spikes), material, shadow: true },
-      { geometry: mergeGeometries(seams), material: seamMat, shadow: false },
-    ];
   }
 
   // Turns the eye: idle it sweeps the land, it stares at whoever it aims at, and droops once disabled

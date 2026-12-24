@@ -38,6 +38,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 
 ## Done, waiting for a full playtest
 
+- Hydra blaster towers and Broken spire missile towers. Balanced only by simulation: sprinting while changing direction every second dodges nearly all bolts; a shard hits anyone who runs straight on from 300m, and misses after a sharp turn within 45m. Walking does not shake off shards, only cover does. The sounds were never judged by ear. None stand in the crater, whose last run is tuned to its laser towers.
 - Caves between the canyons and the spires, land that rises away from the Arbiter, and a reach that grows with height. About 14% of the canyon ground is now exposed, none of the caves. No pits in the caves (`npm run pits`); the 26 known ones elsewhere are unchanged. Nobody has walked a whole marked trail yet.
 - Hard landings with a limp, new Speed Surges, smoother terrain colours, tower eyes 10m above the deck (they see slightly further over low cover). The new sounds were never judged by ear.
 - Shadow maps are cached (about 40% less GPU time in the highlands) and the resolution drops when frames are slow. Next step if needed: rock behind the camera is still processed every frame (no culling of rings).

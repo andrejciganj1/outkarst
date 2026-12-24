@@ -203,18 +203,18 @@ export class ShadowMinimap {
       ctx.fill();
     }
 
-    // Draw nearby Laser Sentinel Towers on minimap (red = active, cyan = disabled)
+    // Nearby towers (red = laser, lime = blaster or missiles, cyan = disabled)
     for (let i = 0; i < this.towers.length; i++) {
       const t = this.towers[i];
       const tx = half + (t.x - player.position.x) * scale;
       const ty = half + (t.z - player.position.z) * scale;
       if (tx < -10 || tx > s + 10 || ty < -10 || ty > s + 10) continue;
-      ctx.fillStyle = t.disabled ? '#6ad8ff' : '#ff3344';
+      ctx.fillStyle = t.disabled ? '#6ad8ff' : (t.mapColor ?? '#ff3344');
       ctx.beginPath();
       ctx.arc(tx, ty, 3.6, 0, Math.PI * 2);
       ctx.fill();
       if (!t.disabled) {
-        ctx.strokeStyle = 'rgba(255, 50, 65, 0.35)';
+        ctx.strokeStyle = t.mapColor ? 'rgba(184, 255, 60, 0.35)' : 'rgba(255, 50, 65, 0.35)';
         ctx.lineWidth = 1;
         ctx.beginPath();
         ctx.arc(tx, ty, 6.5, 0, Math.PI * 2);
