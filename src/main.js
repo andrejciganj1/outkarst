@@ -866,7 +866,7 @@ async function bootGame() {
     player.stamina = player.maxStamina;
   }
 
-  setLoadingProgress(92, 'BAKING 15 KM SHADOW TOPOGRAPHY...');
+  setLoadingProgress(92, 'CHARTING THE SHADOWS...');
   await nextFrame();
   minimap = new ShadowMinimap(
     document.getElementById('minimap-canvas'),

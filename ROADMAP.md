@@ -38,7 +38,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 
 ## Done, waiting for a full playtest
 
-- Caves between the canyons and the spires, land that rises away from the Arbiter, and a reach that grows with height. About 14% of the canyon ground is now exposed, none of the caves. No pits in the caves (`npm run pits`); the 26 known ones elsewhere are unchanged. Nobody has walked all the way through them yet.
+- Caves between the canyons and the spires, land that rises away from the Arbiter. The Arbiter sees the player from where the spires begin; the canyons and caves before them are safe from him, not from the towers. No pits in the caves (`npm run pits`); the 26 known ones elsewhere are unchanged. Nobody has walked all the way through them yet.
 - Falling: wind, a wider and shaking view, and dust streaks that build with speed (`src/airRush.js`).
 - Hard landings with a limp, new Speed Surges, smoother terrain colours, tower eyes 10m above the deck (they see slightly further over low cover). The new sounds were never judged by ear.
 - Cards that explain climbing and the hook when mana unlocks them, and a message when the hook slips in soft ground.

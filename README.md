@@ -17,7 +17,7 @@ Traverse stepped shelves, deep canyons, rock spires, giant arches and dunes bene
 - **The Arbiter**: A black astral prism 1.92 km up, in a crown of spikes that lean where it looks. Its beam burns the ground. Its peripheral awareness detects you in the open and continuously turns its searchlight beam toward you.
 - **36 Climbable Laser Sentinel Towers**: 1 km engagement range with telegraphed predictive/spread laser fire. Climb each tower's 4-sided exterior spiral ramp and disable its core.
 - **Mana**: You start with a short stamina bar. Three mana are hidden in each of the seven kinds of terrain; fourteen give you a full bar. Two unlock climbing and five the grappling hook; until then, hold `B` to go back to your last mana if you are stuck. A pointer shows the nearest one.
-- **Exploration Tools & Pickups**: 60m Grappling Hook with vault boost (red canyon rock and sand are too soft for it), Speed Surge buffs (more than 7.6 km from the Arbiter, though he sees high ground from up to 12.8 km), glowing crystals (blue near the canyons, green towards the spires), flashlight, circular shadow minimap, and local Save/Load.
+- **Exploration Tools & Pickups**: 60m Grappling Hook with vault boost (red canyon rock and sand are too soft for it), Speed Surge buffs (more than 7.6 km from the Arbiter, who sees you from 8.85 km, where the spires begin), glowing crystals (blue near the canyons, green towards the spires), flashlight, circular minimap of the Arbiter's shadows (dark is hidden, amber is exposed, grey is out of his reach), and local Save/Load.
 - **Procedural Web Audio**: Synthesized ambient dread drone, wind, heartbeat, Arbiter alert horn, laser charge/discharge, and footsteps — zero external audio assets.
 
 ## Controls

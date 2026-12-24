@@ -332,6 +332,7 @@ export class LaserTowerManager {
         emitterPos,
         beamEnd,
         platformY: baseY + height + 0.9,
+        shaft: { x: cfg.x, z: cfg.z, half: coreHalf + 0.4, bottom: baseY - 12, top: baseY + height }, // What hides the player on the minimap
         group,
         crown,
         aperture,
@@ -466,12 +467,12 @@ export class LaserTowerManager {
 
     if (rockBetween(this.world.collision, emitterPos, targetPos, 14)) return false;
 
-    const solids = this.world.getExtraSolidsNear(targetPos.x, targetPos.z, 30);
+    const solids = this.world.getExtraSolidsBetween(emitterPos, targetPos);
     if (solids.length > 0 && dist > 18) {
       const toEmitter = this._tmpTarget.copy(dir).negate();
       this._losRaycaster.set(targetPos, toEmitter);
       this._losRaycaster.near = 0.25;
-      this._losRaycaster.far = Math.min(dist - 15, 140);
+      this._losRaycaster.far = dist - 15;
       if (this._losRaycaster.intersectObjects(solids, false).length > 0) {
         return false;
       }
