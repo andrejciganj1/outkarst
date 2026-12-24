@@ -70,6 +70,48 @@ const rockDetail = wgslFn(/* wgsl */ `
   }
 `, [noiseGrad]);
 
+// Rock too far away for rockDetail: layers in the walls and broad patches on level ground, large enough to be seen from
+// kilometres away. Without them distant land is one plain colour and looks close. xyz = slope, w = brightness change;
+// the brightness also decides the tint (farTint). up: how level the ground is, 0..1
+const farDetail = wgslFn(/* wgsl */ `
+  fn farDetail(p: vec3<f32>, dist: f32, up: f32) -> vec4<f32> {
+    let near = smoothstep(180.0, 650.0, dist);
+    if (near <= 0.0) { return vec4<f32>(0.0); }
+    let wall = 1.0 - smoothstep(0.55, 0.92, up);
+    let broad = rockNoiseGrad(p * vec3<f32>(0.0046, 0.0075, 0.0046) + vec3<f32>(3.7, 9.2, 1.4));
+    var tone = broad.w * mix(0.46, 0.20, wall);
+    var slope = broad.xyz * vec3<f32>(0.0046, 0.0075, 0.0046) * 14.0;
+    // Patches of rubble and bare rock, until they shrink to a few pixels
+    let wPatch = 1.0 - smoothstep(2200.0, 5200.0, dist);
+    if (wPatch > 0.0) {
+      let k = vec3<f32>(0.021, 0.034, 0.021);
+      let n = rockNoiseGrad(p * k + vec3<f32>(8.1, 2.6, 5.3));
+      tone += n.w * 0.24 * wPatch;
+      slope += n.xyz * k * 6.0 * wPatch;
+    }
+    if (wall > 0.0) {
+      // Layers about 50m thick, and thinner ones between them; bent, and not the same everywhere
+      let y = p.y + broad.w * 26.0;
+      let thick = rockNoiseGrad(vec3<f32>(p.x * 0.0011, y * 0.040, p.z * 0.0011));
+      tone += thick.w * 0.68 * wall;
+      let wThin = 1.0 - smoothstep(1500.0, 3800.0, dist);
+      if (wThin > 0.0) {
+        let thin = rockNoiseGrad(vec3<f32>(p.x * 0.003 + 7.0, y * 0.13, p.z * 0.003));
+        tone += thin.w * 0.36 * wall * wThin;
+        slope.y += thin.y * 0.13 * 1.6 * wall * wThin;
+      }
+    }
+    return vec4<f32>(slope, tone) * near;
+  }
+`, [noiseGrad]);
+// Light layers are a little warmer, dark ones cooler
+const farTint = (tone) => vec3(1).add(vec3(1.18, 1, 0.78).mul(tone)).max(0.35);
+
+// The horizon beyond the rings (volumetricWorld.js) gets the same layers
+export function layeredHorizon(color, up) {
+  return color.mul(farTint(farDetail(positionWorld, positionWorld.distance(cameraPosition), up).w));
+}
+
 // The same for sand: wind ripples that wander and fork, and fine grain
 const sandDetail = wgslFn(/* wgsl */ `
   fn sandDetail(p: vec3<f32>, dist: f32) -> vec4<f32> {
@@ -160,10 +202,11 @@ export function createTerrainMaterial() {
   const dist = positionWorld.distance(cameraPosition).toVar('terrainDistance');
   const sand = varying(select(data.x.lessThan(0), 1, 0).toFloat(), 'terrainSand');
   const detail = select(sand.greaterThan(0.5), sandDetail(positionWorld, dist), rockDetail(positionWorld, dist)).toVar('surfaceDetailValue');
+  const smoothNormal = varying(unpackNormal(data.y), 'terrainSmoothNormal');
+  const layers = select(sand.greaterThan(0.5), vec4(0), farDetail(positionWorld, dist, smoothNormal.y)).toVar('farDetailValue');
   // Not normalWorld: it breaks on geometry without a normal attribute in three r170
   const facet = positionWorld.dFdx().cross(positionWorld.dFdy()).normalize();
-  const smoothNormal = varying(unpackNormal(data.y), 'terrainSmoothNormal');
-  const normal = shadingNormal(facet, smoothNormal, detail.xyz, dist).toVar('terrainNormalValue');
+  const normal = shadingNormal(facet, smoothNormal, detail.xyz.add(layers.xyz), dist).toVar('terrainNormalValue');
 
   // Every ring holds rock for its whole square; the part a finer ring draws is collapsed to a point here. That way
   // the finer ring can move without the coarser one being rebuilt.
@@ -182,7 +225,7 @@ export function createTerrainMaterial() {
   mat.userData.pulsarShade = pulsar; // Read by the pulsar's light (sky.js)
   mat.aoNode = day;
   mat.positionNode = covered.select(vec3(0, -1e5, 0), positionLocal);
-  const rock = varying(unpackColor(data.x), 'terrainColor').mul(float(1).add(detail.w)).toVar('terrainRock');
+  const rock = varying(unpackColor(data.x), 'terrainColor').mul(float(1).add(detail.w)).mul(farTint(layers.w)).toVar('terrainRock');
   mat.colorNode = rock;
   mat.roughnessNode = clamp(float(0.9).sub(detail.w.mul(0.25)), 0.74, 0.98);
   const crystalLight = crystalColor().mul(glowRoot.mul(glowRoot)).mul(crystalRelief(positionWorld, normal, smoothNormal, ...nearest)).mul(CRYSTAL_POWER);

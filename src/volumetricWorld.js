@@ -10,7 +10,7 @@ import {
   normalFlat,
 } from 'three/tsl';
 import { GPUClipmapTerrain } from './gpuTerrain.js';
-import { createTerrainMaterial } from './terrainMaterial.js';
+import { createTerrainMaterial, layeredHorizon } from './terrainMaterial.js';
 import { addHaze } from './haze.js';
 import { caveCrystals, crystalColor, setCrystalLight } from './crystals.js';
 import { CollisionCache, solidsBetween } from './collision.js';
@@ -111,12 +111,12 @@ export function buildVolumetricWorld(scene, renderer) {
     const morphedY = mix(attribute('aBaseY', 'float'), positionLocal.y, lodMacroFade);
 
     const macroMat = new THREE.MeshStandardNodeMaterial({
-      vertexColors: true,
       roughness: 0.95,
       metalness: 0.04,
       flatShading: true,
       side: THREE.FrontSide,
     });
+    macroMat.colorNode = layeredHorizon(attribute('color', 'vec3'), attribute('normal', 'vec3').y);
     addHaze(macroMat);
     macroMat.positionNode = vec3(positionLocal.x, morphedY, positionLocal.z);
 
