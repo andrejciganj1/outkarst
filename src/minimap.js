@@ -1,4 +1,3 @@
-import { CAVE_TRAILS } from './caveTrails.js';
 import { getMacroElevation, SANCTUM_POS } from './volumetricWorld.js';
 import { bowlRise, estimateApproxSurfaceY, regionTint } from './terrainMath.js';
 import { EYE_POS, REACH_HIGH, REACH_LOW, watcherReach } from './watcher.js';
@@ -215,15 +214,6 @@ export class ShadowMinimap {
     ctx.beginPath();
     ctx.arc(fx, fy, spotR, 0, Math.PI * 2);
     ctx.fill();
-
-    // The marked trails through the caves
-    ctx.strokeStyle = 'rgba(255, 184, 82, 0.75)';
-    ctx.lineWidth = 1.6;
-    for (const trail of CAVE_TRAILS) {
-      ctx.beginPath();
-      for (const [x, , z] of trail) ctx.lineTo(half + (x - player.position.x) * scale, half + (z - player.position.z) * scale);
-      ctx.stroke();
-    }
 
     // Speed Surges: small dots, only while they can be picked up
     ctx.fillStyle = '#ffe066';
