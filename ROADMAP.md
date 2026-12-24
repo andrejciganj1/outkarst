@@ -9,8 +9,7 @@ The terrain is the game's main attribute, so work here comes before the other se
 From the December 2026 review (12 places seen at eye level and from 170m up; 24 squares of 660m modelled for reachability). Its colour, close-up detail and cave light findings are done.
 
 1. **Regions have their own shapes: done** (shelves, canyons, caves, spires, arches, dunes, crater), each with a landmark. The old recipe of stacked slabs is gone.
-2. **15 km world: in progress** on the same branch, see `docs/WORLD-15KM.md`. All terrain is built; still open are the last pits, a playtest from start to Sanctum, and the review.
-
+2. **15 km world: built and released**, see `docs/WORLD-15KM.md`. Still open are the last pits and a playtest from start to Sanctum.
 3. **Mana needs a playtest.** The last run to the Sanctum was measured with a full stamina bar, so it is harder with fewer than 14 mana. Not measured yet: how much. On foot (before 2 mana) about 4% of the reachable ground in the shelves has no way out; holding `B` is the exit.
 
 ### Climbing and pits
@@ -39,10 +38,8 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 
 ## Done, waiting for a full playtest
 
-- Caves between the canyons and the spires, land that rises away from the Arbiter, and a reach that grows with height. About 14% of the canyon ground is now exposed, none of the caves. No pits in the caves (`npm run pits`); the 26 known ones elsewhere are unchanged.
-
-## Done on branch `arbiter-and-scale`, waiting for a playtest
-
+- Caves between the canyons and the spires, land that rises away from the Arbiter, and a reach that grows with height. About 14% of the canyon ground is now exposed, none of the caves. No pits in the caves (`npm run pits`); the 26 known ones elsewhere are unchanged. Nobody has walked a whole marked trail yet.
+- Hard landings with a limp, new Speed Surges, smoother terrain colours, tower eyes 10m above the deck (they see slightly further over low cover). The new sounds were never judged by ear.
 - Shadow maps are cached (about 40% less GPU time in the highlands) and the resolution drops when frames are slow. Next step if needed: rock behind the camera is still processed every frame (no culling of rings).
 - Haze, mist, tower lights and filmic contrast for a sense of scale; railings gone; 36 towers, denser towards the Arbiter; a new Arbiter with a readable gaze, burning ground and sound.
 - Open question: should the burning ground hurt? Today only the beam does.
@@ -65,6 +62,8 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 ## Gameplay and polish
 
 - Settings: mouse sensitivity, invert Y, volume, field of view. None exist today.
+- **Idea, not decided:** the ground visibly melts where the Arbiter looks when it gets angry, with an angry roar. For show only: really carving the rock would have to stay in step with collision and saves.
+- Cave light reaches only the terrain: mana does not light the rock around it, and the picks and the hook do not get darker in caves. Crystals also look paler than the light they give.
 - Goals between the start and the Sanctum: the world currently has towers and buffs but few reasons to explore.
 - Gamepad support.
 

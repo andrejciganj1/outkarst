@@ -11,7 +11,8 @@
     "test": "node --import ./tests/setup.mjs --test tests/*.test.mjs",
     "check": "npm run lint && npm test && npm run build",
     "verify": "node tools/verify.mjs",
-    "pits": "node --import ./tests/setup.mjs tools/pits.mjs"
+    "pits": "node --import ./tests/setup.mjs tools/pits.mjs",
+    "trails": "node --import ./tests/setup.mjs tools/trails.mjs"
   },
   "dependencies": {
     "three": "^0.170.0"

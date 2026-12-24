@@ -1,6 +1,6 @@
 // Three ways through the caves, from the canyons to the spires: [x, ground, z] about every 16m. Found by a search over the
-// terrain, so they have to be found again when the caves change (tests/mana.test.mjs checks that they stand on the
-// ground). West and east can be walked into, the middle one starts with a drop down a shaft.
+// terrain, so they have to be found again when the caves change (npm run trails -- --write; tests/mana.test.mjs checks
+// that they stand on the ground). West and east can be walked into, the middle one starts with a drop down a shaft.
 export const CAVE_TRAILS = [
   [[-1157.5, 656.2, 3682.5], [-1175, 658.2, 3670.7], [-1190, 657, 3663.6], [-1210, 660, 3660], [-1230, 681.3, 3660],
     [-1235, 695, 3650], [-1232.9, 692.8, 3630], [-1235, 690.4, 3610], [-1235.7, 688.3, 3590], [-1243.6, 685.5, 3570],
