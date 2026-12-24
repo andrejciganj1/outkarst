@@ -4,7 +4,9 @@ import { rockBetween } from './collision.js';
 import { BurningGround } from './burn.js';
 import { Crown } from './crown.js';
 import { createGlowTexture } from './glow.js';
+import { addHaze } from './haze.js';
 import { bowlRise } from './terrainMath.js';
+import { Veil, veilAt } from './veil.js';
 import { findTopSurfaceY, raymarchWorldDensity, SANCTUM_POS } from './volumetricWorld.js';
 
 // Colossal Astral Prism ("THE ARBITER") suspended 1.92 km above the Northern Sanctum!
@@ -25,6 +27,8 @@ export function watcherReach(x, y, z) {
 
 const BEAM_HALF_ANGLE = 0.044;
 const BEAM_CATCH_ANGLE = 0.037;
+// Before the clouds in front of them (veil.js), which come before everything else that is see-through
+const BEAM_ORDER = -30, GLARE_ORDER = -29;
 
 // Per state: colours, brightness, how far the crown folds (alarm) and how hot the ground burns
 const LOOKS = {
@@ -95,12 +99,13 @@ export class Watcher {
     this.root.position.copy(EYE_POS);
 
     // 1. The core: black, so that from behind or beside there is only a silhouette. All its light comes out of the opening
-    this.coreMat = new THREE.MeshStandardMaterial({
-      color: 0x0b0c12, emissive: 0x3a1206, emissiveIntensity: 0.35, roughness: 0.35, metalness: 0.65, flatShading: true, fog: false,
-    });
+    // From far away he is as pale as the mountains there (addHaze), or he would look like something small and close
+    this.coreMat = addHaze(new THREE.MeshStandardNodeMaterial({
+      color: 0x0b0c12, emissive: 0x3a1206, emissiveIntensity: 0.35, roughness: 0.35, metalness: 0.65, flatShading: true,
+    }));
     this.coreMesh = new THREE.Mesh(new THREE.OctahedronGeometry(150, 0), this.coreMat);
     this.root.add(this.coreMesh);
-    this.crown = new Crown(this.root);
+    this.crown = new Crown(this.root, { haze: true });
 
     // 2. The opening, which points along the beam
     this.apertureGroup = new THREE.Group();
@@ -118,7 +123,7 @@ export class Watcher {
     // A black funnel around it, so that the light shows only from in front
     const funnel = new THREE.Mesh(
       new THREE.CylinderGeometry(136, 113, 120, 24, 1, true),
-      new THREE.MeshStandardMaterial({ color: 0x07080c, roughness: 0.55, metalness: 0.5, side: THREE.DoubleSide, fog: false })
+      addHaze(new THREE.MeshStandardNodeMaterial({ color: 0x07080c, roughness: 0.55, metalness: 0.5, side: THREE.DoubleSide }))
     );
     funnel.rotation.x = Math.PI / 2;
     funnel.position.set(0, 0, 212);
@@ -129,6 +134,7 @@ export class Watcher {
       map: createGlowTexture(), transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
     }));
     this.root.add(this.glare);
+    this.glare.renderOrder = GLARE_ORDER;
 
     // 3. Smooth Fresnel Volumetric Searchlight Cone
     const baseLen = 100;
@@ -168,6 +174,8 @@ export class Watcher {
     this.beamCoreMat.opacityNode = edge.mul(baseFade).mul(apexFade).mul(this.uCoreOpacity);
     this.beamCore = new THREE.Mesh(beamGeo, this.beamCoreMat);
     this.apertureGroup.add(this.beamCore);
+    this.beamMesh.renderOrder = this.beamCore.renderOrder = BEAM_ORDER;
+    this.veil = new Veil(this.scene, EYE_POS);
 
     this.burning = new BurningGround(this.scene);
     this._lockCalled = -Infinity;
@@ -246,6 +254,7 @@ export class Watcher {
     this.currentDir.copy(this.focusPos).sub(EYE_POS).normalize();
     this.desiredDir.copy(this.currentDir);
     this.smoothBeamDist = EYE_POS.distanceTo(this.focusPos);
+    this.veil.reset();
   }
 
   getSaveState() {
@@ -264,6 +273,7 @@ export class Watcher {
   }
 
   loadSaveState(data) {
+    this.veil.reset();
     if (!data) return;
     this.state = data.state || 'PATROL';
     this.exposure = data.exposure ?? 0;
@@ -382,7 +392,8 @@ export class Watcher {
     const distToPlayer = dirToPlayer.length();
     dirToPlayer.divideScalar(distToPlayer);
 
-    this.inReach = horizDistToEye <= watcherReach(player.position.x, player.position.y, player.position.z);
+    const reach = watcherReach(player.position.x, player.position.y, player.position.z);
+    this.inReach = horizDistToEye <= reach;
     this.isExposed = this.inReach && this._checkLineOfSight(playerTarget);
     this.angleToPlayer = Math.acos(Math.max(-1, Math.min(1, this.currentDir.dot(dirToPlayer))));
 
@@ -516,5 +527,7 @@ export class Watcher {
     this.glare.scale.setScalar(500 + 2300 * facing);
     this.glare.material.color.setHex(look.beam);
     this.glare.material.opacity = Math.min(1, 0.12 + 0.7 * facing);
+    this.veil.update(dt, elapsed, veilAt(horizDistToEye, reach, REACH_LOW), horizDistToEye, this.currentDir, _color.setHex(look.beam), 1 + this.alarm);
+    this.sunDirLight.intensity *= 1 - 0.4 * this.veil.hides; // Little of his light gets through the cloud
   }
 }
