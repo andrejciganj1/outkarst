@@ -1,4 +1,4 @@
-import { EYE, watcherReach } from './sight.js';
+import { EYE, REACH } from './sight.js';
 import { findTopSurfaceY, raymarchWorldDensity, sampleColumnContext, sampleWorldDensityWithColumn, VOXEL_SIZE } from './terrainMath.js';
 
 // The minimap's shadows, in square tiles. Neither the land nor the Arbiter moves, so a tile never changes.
@@ -46,7 +46,7 @@ function hitsShaft(o, dir, { x, z, half, bottom, top }) {
 export function sightFlags(x, y, z, shafts = []) {
   const o = { x, y: y + HEAD, z };
   const dir = { x: EYE.x - x, y: EYE.y - o.y, z: EYE.z - z };
-  const flags = Math.hypot(dir.x, dir.z) <= watcherReach(x, y, z) ? IN_REACH : 0;
+  const flags = Math.hypot(dir.x, dir.z) <= REACH ? IN_REACH : 0;
   const dist = Math.hypot(dir.x, dir.y, dir.z);
   dir.x /= dist;
   dir.y /= dist;
