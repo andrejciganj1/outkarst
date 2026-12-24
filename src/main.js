@@ -8,6 +8,8 @@ import { ManaField, MANA_FOR_CLIMBING, MANA_FOR_FULL, MANA_FOR_HOOK, MANA_SITES,
 import { BoltTowerManager } from './boltTowers.js';
 import { LaserTowerManager } from './towers.js';
 import { createSky } from './sky.js';
+import { AbilityCard } from './abilityCard.js';
+import { softGround } from './terrainMath.js';
 import { ResolutionControl } from './quality.js';
 
 // =========================================================
@@ -104,7 +106,9 @@ const btnSavePause = document.getElementById('btn-save-pause');
 const btnLoadPause = document.getElementById('btn-load-pause');
 const btnLoadCaught = document.getElementById('btn-load-caught');
 
-// Game state: 'TITLE' | 'PLAYING' | 'PAUSED' | 'CAUGHT' | 'VICTORY'
+const abilityCard = new AbilityCard(document.getElementById('ability-card'));
+
+// Game state: 'TITLE' | 'PLAYING' | 'CARD' (reading about a new ability) | 'PAUSED' | 'CAUGHT' | 'VICTORY'
 let gameState = 'TITLE';
 let runTime = 0;
 let lastAutoSavePos = new THREE.Vector3(0, 0, 9999);
@@ -277,6 +281,7 @@ function loadProgressAndPlay() {
   lastAutoSavePos.copy(player.position);
   beamFlash.style.opacity = '0';
   clearHurt();
+  abilityCard.clear();
   gameState = 'PLAYING';
   showOnlyOverlay(null);
   lockPointer();
@@ -304,10 +309,28 @@ function startOrResumeGame(isFreshReset = false) {
     lastAutoSavePos.copy(player.position);
     beamFlash.style.opacity = '0';
     clearHurt();
+    abilityCard.clear();
   }
-  gameState = 'PLAYING';
+  gameState = abilityCard.pending ? 'CARD' : 'PLAYING';
   showOnlyOverlay(null);
+  if (abilityCard.pending) abilityCard.show();
   lockPointer();
+}
+
+let viewAtCard = null;
+function openAbilityCard(ability) {
+  if (gameState !== 'PLAYING') return; // Caught in this very frame
+  const { x, y, z } = player.position;
+  abilityCard.open(ability, softGround(x, y, z));
+  viewAtCard = [player.yaw, player.pitch];
+  gameState = 'CARD';
+}
+
+function dismissAbilityCard() {
+  if (!abilityCard.dismiss()) return;
+  [player.yaw, player.pitch] = viewAtCard; // The mouse moved unseen while reading
+  gameState = 'PLAYING';
+  if (document.pointerLockElement === null) lockPointer();
 }
 
 function triggerCaught(reason = 'CONSUMED BY ITS GAZE') {
@@ -404,8 +427,9 @@ refreshSaveButtons();
 
 // Pointer lock exit -> pause cleanly
 document.addEventListener('pointerlockchange', () => {
-  if (document.pointerLockElement === null && gameState === 'PLAYING') {
+  if (document.pointerLockElement === null && (gameState === 'PLAYING' || gameState === 'CARD')) {
     gameState = 'PAUSED';
+    abilityCard.hide(); // Back after the pause
     refreshSaveButtons();
     showOnlyOverlay(overlayPause);
   }
@@ -432,6 +456,7 @@ function tryDisableTower() {
 
 // Left-click while pointer-locked disables a nearby tower, or fires the Grappling Hook!
 window.addEventListener('mousedown', (e) => {
+  if (gameState === 'CARD' && e.button === 0) return dismissAbilityCard();
   if (gameState !== 'PLAYING') return;
   if (document.pointerLockElement === null) {
     lockPointer();
@@ -442,7 +467,10 @@ window.addEventListener('mousedown', (e) => {
       const hook = player.fireGrapple();
       if (hook === 'locked') return showSaveToast(`THE HOOK NEEDS ${MANA_FOR_HOOK} MANA · YOU HAVE ${mana.count}`);
       if (hook) audio.playGrappleFire();
-      if (hook && hook !== 'holds') audio.playHookSlip();
+      if (hook && hook !== 'holds') {
+        audio.playHookSlip();
+        showSaveToast(hook === 'sand' ? 'SAND IS TOO SOFT FOR THE HOOK' : 'RED ROCK IS TOO SOFT FOR THE HOOK · CLIMB IT');
+      }
     }
   }
 });
@@ -516,7 +544,8 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyB' && !e.repeat && gameState === 'PLAYING') returnKey = true;
   if (e.code === 'KeyE' && !e.repeat) {
-    tryDisableTower();
+    if (gameState === 'CARD') dismissAbilityCard();
+    else tryDisableTower();
   }
   if (e.code === 'KeyQ' && !e.repeat && (gameState === 'PLAYING' || gameState === 'PAUSED')) {
     saveProgress('PROGRESS SAVED');
@@ -721,7 +750,9 @@ function animate(frameTime = performance.now()) {
     updateReturn(dt);
     mana.update(dt, elapsed, (count) => {
       audio.playMana();
-      showSaveToast(count === MANA_FOR_CLIMBING ? 'CLIMBING UNLOCKED · HOLD W AT A WALL' : count === MANA_FOR_HOOK ? 'GRAPPLING HOOK UNLOCKED · LEFT CLICK' : count < MANA_FOR_FULL ? `MANA ${count} / ${MANA_FOR_FULL} · STAMINA RAISED` : count === MANA_FOR_FULL ? 'FULL STAMINA' : 'STAMINA RESTORED');
+      if (count === MANA_FOR_CLIMBING) return openAbilityCard('climb');
+      if (count === MANA_FOR_HOOK) return openAbilityCard('hook');
+      showSaveToast(count < MANA_FOR_FULL ? `MANA ${count} / ${MANA_FOR_FULL} · STAMINA RAISED` : count === MANA_FOR_FULL ? 'FULL STAMINA' : 'STAMINA RESTORED');
     });
 
     // Check Speed Surge buff pickups
@@ -738,7 +769,7 @@ function animate(frameTime = performance.now()) {
         showSaveToast('SPEED SURGE ACTIVATED (14s)');
       }
     }
-    audio.update(dt, watcher, true);
+    audio.update(dt, watcher, true, player.airRush);
     updateHUD();
 
     // Throttle 2D minimap redraws to ~20fps (imperceptible visually, big CPU savings!)
@@ -767,6 +798,9 @@ function animate(frameTime = performance.now()) {
     if (distSanctum < SANCTUM_WIN_RADIUS) {
       triggerVictory();
     }
+  } else if (gameState === 'CARD') {
+    abilityCard.update(dt);
+    audio.update(dt, watcher, false);
   } else {
     // Keep the Watcher eerily scanning in the background on Title / Pause / End screens!
     watcher.update(dt * 0.5, elapsed, player, {});
