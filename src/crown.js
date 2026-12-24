@@ -39,7 +39,7 @@ function spikeMaterial(haze) {
 }
 
 export class Crown {
-  // haze: for the small crowns on the towers, which stand in it; reach: length of the spikes, 1 for the Arbiter's
+  // haze: whether the air in front of it shows; reach: length of the spikes, 1 for the Arbiter's
   constructor(parent, { haze = false, reach = 1 } = {}) {
     _geometry ??= spikeGeometry();
     const material = _materials[haze] ??= spikeMaterial(haze);

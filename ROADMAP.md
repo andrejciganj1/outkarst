@@ -43,6 +43,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 - Hard landings with a limp, new Speed Surges, smoother terrain colours, tower eyes 10m above the deck (they see slightly further over low cover). The new sounds were never judged by ear.
 - Cards that explain climbing and the hook when mana unlocks them, and a message when the hook slips in soft ground.
 - Shadow maps are cached (about 40% less GPU time in the highlands) and the resolution drops when frames are slow. Next step if needed: rock behind the camera is still processed every frame (no culling of rings).
+- Cloud between the start and the Arbiter (`src/veil.js`). Built on a software GPU only: judge its movement and frame cost on a real one.
 - Haze, mist, tower lights and filmic contrast for a sense of scale; railings gone; 36 towers, denser towards the Arbiter; a new Arbiter with a readable gaze, burning ground and sound.
 - Open question: should the burning ground hurt? Today only the beam does.
 
@@ -54,6 +55,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 
 ## Performance
 
+- **Draw distance** (measured December 2026): land is already drawn to the edge of the map; it is coarse beyond 2 km (60m voxels) and 4.8 km (140m), and flat ground hides much of it. About 850 thousand triangles in all, 500 thousand of them in the two outer rings. Voxels of 50m and 94m (192 per side) would bring those to over 900 thousand, and the outermost then hits its `maxVerts` of 1.8 million.
 - Tower and Arbiter raymarches recompute the full column context at every step. Reuse it, or skip empty space with the ceiling height. Measure first: `arbiter` is the most expensive scene in `npm run verify`.
 
 ## Dependencies
