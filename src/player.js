@@ -6,6 +6,7 @@ import {
   SPAWN_POS,
   WORLD_HALF_X,
 } from './volumetricWorld.js';
+import { AirStreaks, airRush } from './airRush.js';
 import { Climber } from './climbing.js';
 import { flightTime, Hook } from './hook.js';
 import { HookSlip } from './hookSlip.js';
@@ -25,6 +26,7 @@ const GRAVITY = 22.0; // Climb (hold W at a wall) or use the Grappling Hook (LMB
 const HARMLESS_FALL = 3; // Metres. Higher ones hurt, though only in how they look and sound
 const WORST_FALL = 350;
 const LIMP_FROM = 0.28; // How hard a landing has to be to leave a limp: a fall of about 28m
+const FALL_FOV = 24; // Degrees the view widens in a long fall
 const JUMP_VELOCITY = 8.8; // ~1.75m grounded hop
 
 const GRAPPLE_MAX_RANGE = 60.0; // Links most of the spires to a neighbour
@@ -107,6 +109,9 @@ export class Player {
 
     this.climber = new Climber(this);
     this.picks = new ClimbingPicks(scene);
+    this.airStreaks = new AirStreaks(scene);
+    this.airRush = 0; // 0..1: wind in the ears, from falling or from the hook's pull
+    this.fallRush = 0; // 0..1: from falling alone, for the view
     this.tremor = 0; // 0..1: the ground shakes when the Arbiter's beam is close
     this._tremorTime = 0;
     this._jolt = 0; // Camera kick from a pick hitting rock, 1 fading to 0
@@ -207,6 +212,7 @@ export class Player {
     this._jolt = 0;
     this._slamTime = 10;
     this._impact = 0;
+    this.airRush = this.fallRush = 0;
     this.limp = this._limpSway = 0;
     this._offWall = false;
     this._hasSafePos = false;
@@ -348,6 +354,7 @@ export class Player {
     this._jolt = 0;
     this._slamTime = 10;
     this._impact = 0;
+    this.airRush = this.fallRush = 0;
     this.limp = this._limpSway = 0;
     this._offWall = false;
     this._hasSafePos = false;
@@ -392,7 +399,10 @@ export class Player {
     const roll = -this._jolt * this._joltSide * 0.02 + down * this._slamSide * 0.2 + Math.sin(since * 71) * rattle + this._limpSway * 0.045;
     const t = this._tremorTime, shake = this.tremor * 0.0045; // Small: the player still has to aim
     const shakeX = (Math.sin(t * 41) + Math.sin(t * 67 + 1)) * shake, shakeY = (Math.sin(t * 37 + 2) + Math.sin(t * 59)) * shake * 0.6;
-    this._euler.set(this.pitch - this._jolt * 0.032 + shakeX - down * 0.22 + Math.sin(since * 83) * rattle, this.yaw + shakeY, roll + shakeY, 'YXZ');
+    // Falling: the air tears at the head, harder the faster it goes
+    const buffet = this.fallRush ** 1.5 * 0.011;
+    const buffetX = (Math.sin(t * 47) + Math.sin(t * 73 + 1)) * buffet * 0.6, buffetRoll = (Math.sin(t * 31 + 2) + Math.sin(t * 53) + Math.sin(t * 7) * 1.5) * buffet;
+    this._euler.set(this.pitch + buffetX - this._jolt * 0.032 + shakeX - down * 0.22 + Math.sin(since * 83) * rattle, this.yaw + shakeY, roll + shakeY + buffetRoll, 'YXZ');
     this.camera.quaternion.setFromEuler(this._euler);
   }
 
@@ -458,6 +468,8 @@ export class Player {
     if (this.isGrounded && ++this._safeTick % 10 === 0) this._rememberSafePos(collisionMeshes); // Before the bedrock fallback, which is no place to be sent back to
     this._keepInWorld();
 
+    this._updateRush(dt);
+
     // Head-bob & footsteps
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     let bobOffset = 0;
@@ -482,13 +494,14 @@ export class Player {
     }
 
     const boostFov = this.speedBoostTimer > 0 && this.isMoving ? 6 : 0;
-    const targetFov = (this.isSprinting ? 70 : this.isCrouching ? 59 : 64) + boostFov;
+    const targetFov = (this.isSprinting ? 70 : this.isCrouching ? 59 : 64) + boostFov + FALL_FOV * this.fallRush;
     if (Math.abs(this.camera.fov - targetFov) > 0.05) {
       this.camera.fov += (targetFov - this.camera.fov) * Math.min(1, dt * 7);
       this.camera.updateProjectionMatrix();
     }
 
     this._syncCamera(bobOffset);
+    this.airStreaks.update(this.camera.position, this.velocity, this.fallRush);
     if (this.hookSlip.active) {
       this.hookSlip.update(dt);
       if (!this.hookSlip.active) {
@@ -497,6 +510,16 @@ export class Player {
       }
     }
     this.hook.update(dt, this.camera, this.hookSlip.point);
+  }
+
+  // Builds with the speed, and stops dead on landing or on catching a wall, so that the impact is heard in silence
+  _updateRush(dt) {
+    const stopped = this.isGrounded || this.climber.active;
+    const fall = stopped ? 0 : airRush(-this.velocity.y);
+    const air = this.isGrappling ? airRush(this.velocity.length()) : fall;
+    const blend = 1 - Math.exp(-dt * (stopped ? 25 : 7));
+    this.fallRush += (fall - this.fallRush) * blend;
+    this.airRush += (air - this.airRush) * blend;
   }
 
   // Returns true while the player is on a wall

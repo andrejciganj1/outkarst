@@ -117,6 +117,19 @@ export class DreadAudio {
     this.rumble = noiseLayer('lowpass', 62, 3);
     this.roar = noiseLayer('bandpass', 420, 0.8);
     this.grind = noiseLayer('bandpass', 190, 9);
+
+    // 5. Air rushing past in a fall: a roar in the ears, a rising hiss, and clothes that flap ever faster
+    this.airRoar = noiseLayer('lowpass', 200, 0.7);
+    this.airHiss = noiseLayer('bandpass', 900, 0.9);
+    this.airFlap = noiseLayer('bandpass', 340, 1.2);
+    const flapDepth = this.ctx.createGain();
+    flapDepth.gain.value = 0;
+    this.flapBeat = this.ctx.createOscillator();
+    this.flapBeat.type = 'triangle';
+    this.flapBeat.connect(flapDepth).connect(this.airFlap.gain.gain); // Swings the volume between 0 and twice its level
+    this.flapBeat.start();
+    this.flapDepth = flapDepth;
+
     this.groanTimer = 12;
     this.thunderTimer = 5;
     this.clapWait = 0;
@@ -584,9 +597,24 @@ export class DreadAudio {
     osc.stop(now + 0.10);
   }
 
-  update(dt, watcher, isPlaying) {
+  // rush: 0..1, how fast the air goes past (player.airRush)
+  setAirRush(rush) {
+    const now = this.ctx.currentTime;
+    const set = (param, value) => param.setTargetAtTime(value, now, 0.04);
+    const gust = 1 + 0.18 * Math.sin(now * 5.3) + 0.12 * Math.sin(now * 12.1);
+    set(this.airRoar.gain.gain, 0.85 * rush * gust);
+    set(this.airRoar.filter.frequency, 180 + 620 * rush);
+    set(this.airHiss.gain.gain, 0.5 * rush ** 1.6 * gust);
+    set(this.airHiss.filter.frequency, 700 + 1900 * rush);
+    set(this.airFlap.gain.gain, 0.32 * rush);
+    set(this.flapDepth.gain, 0.32 * rush);
+    set(this.flapBeat.frequency, 9 + 15 * rush);
+  }
+
+  update(dt, watcher, isPlaying, rush = 0) {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
+    this.setAirRush(isPlaying ? rush : 0);
 
     if (!isPlaying) {
       for (const g of [this.beamGain, this.rumble.gain, this.roar.gain, this.grind.gain]) g.gain.setTargetAtTime(0, now, 0.2);
