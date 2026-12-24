@@ -5,26 +5,20 @@ import { BurningGround } from './burn.js';
 import { Crown } from './crown.js';
 import { createGlowTexture } from './glow.js';
 import { addHaze } from './haze.js';
-import { bowlRise } from './terrainMath.js';
+import { EYE, REACH } from './sight.js';
 import { Veil, veilAt } from './veil.js';
-import { findTopSurfaceY, raymarchWorldDensity, SANCTUM_POS } from './volumetricWorld.js';
+import { findTopSurfaceY, raymarchWorldDensity } from './volumetricWorld.js';
 
 // Colossal Astral Prism ("THE ARBITER") suspended 1.92 km above the Northern Sanctum!
-export const EYE_POS = new THREE.Vector3(SANCTUM_POS.x, 1920, SANCTUM_POS.z);
+export const EYE_POS = new THREE.Vector3(EYE.x, EYE.y, EYE.z);
 const SUN_SHADOW_REACH = 1200; // Metres to either side of the player
 const SUN_DISTANCE = 2400; // How far towards the Arbiter rock still casts shadows
 const SUN_STEP = 8; // Metres the player moves before the sun's shadows are drawn again
 const SHADOW_MAX_AGE = 1; // Seconds; in case something else changed, such as the set of lights
 const BEAM_SHADOW_MARGIN = 1.35; // The beam's shadow map is this much wider than the beam, so it can turn a little before a redraw
 const SHADOW_ROCK_REACH = 2300; // Beyond this from the player no rock casts shadows (rings 0 to 2)
-// How far away it can see someone standing at (x, y, z). High ground is seen from further: the tallest canyon peaks are
-// within reach, the canyons below them are not. Heights are above the bowl the land lies in.
-export const REACH_LOW = 7600, REACH_HIGH = 12800, HIGH_FROM = 600, HIGH_TO = 740;
-export function watcherReach(x, y, z) {
-  const t = Math.max(0, Math.min(1, (y - bowlRise(x, z) - HIGH_FROM) / (HIGH_TO - HIGH_FROM)));
-  return REACH_LOW + (REACH_HIGH - REACH_LOW) * t * t * (3 - 2 * t);
-}
 
+const BEAM_RANGE = 13000; // It sweeps the canyons too, where it cannot see the player (REACH)
 const BEAM_HALF_ANGLE = 0.044;
 const BEAM_CATCH_ANGLE = 0.037;
 // Before the clouds in front of them (veil.js), which come before everything else that is see-through
@@ -215,7 +209,7 @@ export class Watcher {
     this.focusLight = new THREE.SpotLight(
       0xffe0a3,
       155000,
-      REACH_HIGH + 200,
+      BEAM_RANGE,
       BEAM_HALF_ANGLE * 1.12,
       0.26,
       0.84
@@ -225,7 +219,7 @@ export class Watcher {
     this.focusLight.shadow.mapSize.width = 2048;
     this.focusLight.shadow.mapSize.height = 2048;
     this.focusLight.shadow.camera.near = 1200; // Nothing stands closer; more would leave no precision for the far end
-    this.focusLight.shadow.camera.far = REACH_HIGH + 200;
+    this.focusLight.shadow.camera.far = BEAM_RANGE;
     this.focusLight.shadow.bias = -0.0008;
     this.focusLight.shadow.normalBias = 2.5;
     this.focusLight.shadow.focus = BEAM_SHADOW_MARGIN;
@@ -298,14 +292,13 @@ export class Watcher {
     dir.divideScalar(dist);
     if (rockBetween(this.world.collision, EYE_POS, playerHeadPos, 260)) return false;
 
-    // Also check nearby structures (Laser Towers & Sanctum obsidian pylons) for cover!
-    const solids = this.world.getExtraSolidsNear(playerHeadPos.x, playerHeadPos.z, 45);
+    // Towers and pylons anywhere in between: from this low, a tower's shadow is hundreds of metres long
+    const solids = this.world.getExtraSolidsBetween(EYE_POS, playerHeadPos);
     if (solids.length > 0) {
-      // Cast from player toward the Arbiter (short range covers any tower/pylon shading the player)
       const toEye = this._tmpVec2.copy(dir).negate();
       this._losRaycaster.set(playerHeadPos, toEye);
       this._losRaycaster.near = 0.25;
-      this._losRaycaster.far = Math.min(dist - 10, 160);
+      this._losRaycaster.far = dist - 10;
       if (this._losRaycaster.intersectObjects(solids, false).length > 0) {
         return false;
       }
@@ -338,7 +331,7 @@ export class Watcher {
   }
 
   _raycastFocusBeam() {
-    const maxRange = REACH_HIGH + 200;
+    const maxRange = BEAM_RANGE;
     const hitDist = raymarchWorldDensity(EYE_POS, this.currentDir, 1200, maxRange, this._terrainHitPt);
     if (hitDist > 0) {
       this._beamHitPt.copy(this._terrainHitPt);
@@ -383,7 +376,7 @@ export class Watcher {
     this._updateSun(player.position, eyeToPlayerDir, elapsed);
     this.sunDirLight.intensity = Math.max(0.35, Math.min(1.65, 1.65 - (horizDistToEye / 20000) * 1.25));
 
-    const focusNearEnough = horizDistToEye < REACH_HIGH + 500;
+    const focusNearEnough = horizDistToEye < BEAM_RANGE + 300;
     this.focusLight.castShadow = focusNearEnough;
     this.focusLight.visible = focusNearEnough;
 
@@ -392,8 +385,7 @@ export class Watcher {
     const distToPlayer = dirToPlayer.length();
     dirToPlayer.divideScalar(distToPlayer);
 
-    const reach = watcherReach(player.position.x, player.position.y, player.position.z);
-    this.inReach = horizDistToEye <= reach;
+    this.inReach = horizDistToEye <= REACH;
     this.isExposed = this.inReach && this._checkLineOfSight(playerTarget);
     this.angleToPlayer = Math.acos(Math.max(-1, Math.min(1, this.currentDir.dot(dirToPlayer))));
 
@@ -527,7 +519,7 @@ export class Watcher {
     this.glare.scale.setScalar(500 + 2300 * facing);
     this.glare.material.color.setHex(look.beam);
     this.glare.material.opacity = Math.min(1, 0.12 + 0.7 * facing);
-    this.veil.update(dt, elapsed, veilAt(horizDistToEye, reach, REACH_LOW), horizDistToEye, this.currentDir, _color.setHex(look.beam), 1 + this.alarm);
-    this.sunDirLight.intensity *= 1 - 0.4 * this.veil.hides; // Little of his light gets through the cloud
+    this.veil.update(dt, elapsed, veilAt(horizDistToEye), horizDistToEye, this.currentDir, _color.setHex(look.beam), 1 + this.alarm);
+    this.sunDirLight.intensity *= 1 - 0.4 * this.veil.amount; // Little of his light gets through the cloud
   }
 }

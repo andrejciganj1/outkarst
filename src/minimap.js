@@ -1,146 +1,103 @@
-import { CAVE_TRAILS } from './caveTrails.js';
-import { getMacroElevation, SANCTUM_POS } from './volumetricWorld.js';
-import { bowlRise, estimateApproxSurfaceY, regionTint } from './terrainMath.js';
-import { EYE_POS, REACH_HIGH, REACH_LOW, watcherReach } from './watcher.js';
+import { CELL, IN_REACH, LIT, TILE, TILE_CELLS } from './shadowTile.js';
+import { SANCTUM_POS } from './volumetricWorld.js';
+import { EYE_POS } from './watcher.js';
 
-const MAP_WORLD_X = 14000;
-const MAP_WORLD_Z = 18400;
-const BAKED_RES = 256;
+const VIEW_RADIUS = 460; // Metres from the centre to the edge
+const SPAN = Math.ceil((VIEW_RADIUS * 2) / TILE) + 1; // Tiles across the drawn part
+const KEEP = SPAN; // Tiles further away than this are dropped
+const HEADROOM = 12; // Rock this far above the player is a roof: the map then shows the floor below it
+const REPAINT_CLIMB = 4; // Metres up or down before roofs are judged again
+
+const createShadowWorker = () => new Worker(new URL('./shadowWorker.js', import.meta.url), { type: 'module' });
 
 /**
- * Tactical shadow minimap:
- * - Pre-bakes real terrain elevation + true line-of-sight shadows cast by the Watcher
- *   plus projected boulder, monolith, bridge, cave, and underground tunnel shadows!
- * - Renders a smooth player-centered view with the live sweeping Focus Beam & Sanctum compass.
+ * Round map around the player, north up. Dark blue: hidden from the Arbiter, by rock or a tower. Amber: it can see you
+ * there. Grey: open, but too far away for it. A worker works out the shadows in tiles (shadowTile.js), nearest first.
  */
 export class ShadowMinimap {
-  constructor(canvas, speedBuffs, towers = []) {
+  constructor(canvas, speedBuffs, towers = [], createWorker = createShadowWorker) {
     this.canvas = canvas;
     this.ctx = canvas.getContext('2d');
     this.size = canvas.width;
-    this.viewRadius = 460; // meters visible from center to edge (920m diameter!)
+    this.viewRadius = VIEW_RADIUS;
     this.visible = true;
     this.towers = towers;
     this.speedBuffs = speedBuffs;
 
-    this.bakedCanvas = document.createElement('canvas');
-    this.bakedCanvas.width = BAKED_RES;
-    this.bakedCanvas.height = BAKED_RES;
-    this._bakeShadowTerrain();
+    this.tiles = new Map(); // "tx,tz" -> what buildShadowTile returned
+    this.busy = null; // Key of the tile being worked out
+    this.shadows = document.createElement('canvas');
+    this.shadows.width = this.shadows.height = SPAN * TILE_CELLS;
+    this.shadowCtx = this.shadows.getContext('2d');
+    this.originX = this.originZ = NaN; // Tile in the top left corner of that canvas
+    this.paintedY = 0;
+    this.worker = createWorker();
+    this.worker.onmessage = ({ data }) => {
+      this.tiles.set(this.busy, data);
+      this.busy = null;
+      this._paint(data);
+      this._request();
+    };
+    this.worker.onerror = (e) => {
+      console.error(`[ShadowMinimap] tile ${this.busy} failed: ${e.message}`);
+      this.tiles.set(this.busy, null); // Stays blank
+      this.busy = null;
+      this._request();
+    };
+    this.worker.postMessage({ shafts: towers.map((t) => t.shaft) });
   }
 
-  _worldToBakedX(wx) {
-    return ((wx + MAP_WORLD_X * 0.5) / MAP_WORLD_X) * BAKED_RES;
-  }
-
-  _worldToBakedY(wz) {
-    return ((wz + MAP_WORLD_Z * 0.5) / MAP_WORLD_Z) * BAKED_RES;
-  }
-
-  _bakeShadowTerrain() {
-    const ctx = this.bakedCanvas.getContext('2d');
-    const img = ctx.createImageData(BAKED_RES, BAKED_RES);
-    const data = img.data;
-
-    // 1. Pre-sample heights into a flat Float32Array ONCE (65k calls instead of 12 million!)
-    const heights = new Float32Array(BAKED_RES * BAKED_RES);
-    const stepX = MAP_WORLD_X / BAKED_RES;
-    const stepZ = MAP_WORLD_Z / BAKED_RES;
-    for (let py = 0; py < BAKED_RES; py++) {
-      const wz = (py / BAKED_RES - 0.5) * MAP_WORLD_Z;
-      const row = py * BAKED_RES;
-      for (let px = 0; px < BAKED_RES; px++) {
-        const wx = (px / BAKED_RES - 0.5) * MAP_WORLD_X;
-        heights[row + px] = getMacroElevation(wx, wz);
+  // Asks for the missing tile nearest to the player
+  _request() {
+    if (this.busy) return;
+    let best = null, bestDist = Infinity;
+    for (let j = 0; j < SPAN; j++) {
+      for (let i = 0; i < SPAN; i++) {
+        const tx = this.originX + i, tz = this.originZ + j;
+        const dist = Math.hypot((tx + 0.5) * TILE - this.playerX, (tz + 0.5) * TILE - this.playerZ);
+        if (dist < bestDist && !this.tiles.has(`${tx},${tz}`)) {
+          best = { tx, tz };
+          bestDist = dist;
+        }
       }
     }
+    if (!best) return;
+    this.busy = `${best.tx},${best.tz}`;
+    this.worker.postMessage(best);
+  }
 
-    const eyeBx = this._worldToBakedX(EYE_POS.x);
-    const eyeBy = this._worldToBakedY(EYE_POS.z);
-
-    // 2. Shade every pixel using O(1) height-grid lookups for normals & raymarched Eye shadows!
-    for (let py = 0; py < BAKED_RES; py++) {
-      const wz = (py / BAKED_RES - 0.5) * MAP_WORLD_Z;
-      const row = py * BAKED_RES;
-      const pyPrev = Math.max(0, py - 1);
-      const pyNext = Math.min(BAKED_RES - 1, py + 1);
-
-      for (let px = 0; px < BAKED_RES; px++) {
-        const wx = (px / BAKED_RES - 0.5) * MAP_WORLD_X;
-        const hCenter = heights[row + px];
-
-        const pxPrev = Math.max(0, px - 1);
-        const pxNext = Math.min(BAKED_RES - 1, px + 1);
-        const dydx = (heights[row + pxNext] - heights[row + pxPrev]) / (stepX * (pxNext - pxPrev || 1));
-        const dydz = (heights[pyNext * BAKED_RES + px] - heights[pyPrev * BAKED_RES + px]) / (stepZ * (pyNext - pyPrev || 1));
-        const invN = 1 / Math.hypot(-dydx, 1, -dydz);
-        const nx = -dydx * invN;
-        const ny = invN;
-        const nz = -dydz * invN;
-
-        const toEyeX = EYE_POS.x - wx;
-        const toEyeY = EYE_POS.y - hCenter;
-        const toEyeZ = EYE_POS.z - wz;
-        const distEye = Math.hypot(toEyeX, toEyeY, toEyeZ);
-        const ndl = Math.max(0, (nx * toEyeX + ny * toEyeY + nz * toEyeZ) / distEye);
-
-        const horizDist = Math.hypot(toEyeX, toEyeZ);
-        const inReach = horizDist <= REACH_LOW || (horizDist < REACH_HIGH && horizDist <= watcherReach(wx, estimateApproxSurfaceY(wx, wz), wz));
-        let inShadow = !inReach || ndl < 0.06;
-
-        // Ultra-fast O(1) grid shadow raymarch toward EYE_POS!
-        if (!inShadow && horizDist > 160) {
-          const steps = 28;
-          const dbx = (eyeBx - px) / steps;
-          const dby = (eyeBy - py) / steps;
-          const dhy = (EYE_POS.y - (hCenter + 2.5)) / steps;
-          for (let s = 1; s < steps - 1; s++) {
-            const sx = Math.round(px + dbx * s);
-            const sy = Math.round(py + dby * s);
-            if (sx < 0 || sx >= BAKED_RES || sy < 0 || sy >= BAKED_RES) break;
-            if (heights[sy * BAKED_RES + sx] > hCenter + 2.5 + dhy * s) {
-              inShadow = true;
-              break;
-            }
-          }
-        }
-
-        const elev = Math.max(0, Math.min(1, (hCenter - bowlRise(wx, wz)) / 920));
-        let r, g, b;
-        if (!inReach) {
-          // Same wandering region borders as the terrain itself
-          const { warm } = regionTint(wx, wz);
-          r = 27 + 31 * warm + elev * (44 + 20 * warm);
-          g = 32 + 4 * warm + elev * (47 - 9 * warm);
-          b = 44 - 16 * warm + elev * (53 - 25 * warm);
-        } else if (inShadow) {
-          r = 12 + elev * 18;
-          g = 17 + elev * 22;
-          b = 30 + elev * 30;
-        } else {
-          const lit = 0.42 + ndl * 0.58;
-          r = (58 + elev * 56) * lit;
-          g = (42 + elev * 40) * lit;
-          b = (30 + elev * 26) * lit;
-        }
-
-        const idx = (row + px) * 4;
-        data[idx] = r;
-        data[idx + 1] = g;
-        data[idx + 2] = b;
-        data[idx + 3] = 255;
-      }
+  _paint(tile) {
+    const px = (tile.tx - this.originX) * TILE_CELLS, py = (tile.tz - this.originZ) * TILE_CELLS;
+    if (px < 0 || py < 0 || px >= this.shadows.width || py >= this.shadows.height) return;
+    const img = this.shadowCtx.createImageData(TILE_CELLS, TILE_CELLS);
+    for (let c = 0; c < tile.top.length; c++) {
+      const flags = tile.top[c] > this.paintedY + HEADROOM ? tile.floorFlags[c] : tile.topFlags[c];
+      const light = 0.45 + 0.75 * (tile.relief[c] / 255);
+      const [r, g, b] = !(flags & LIT) ? [17, 24, 44] : flags & IN_REACH ? [150, 102, 58] : [84, 88, 98];
+      img.data.set([r * light, g * light, b * light, 255], c * 4);
     }
-    ctx.putImageData(img, 0, 0);
+    this.shadowCtx.putImageData(img, px, py);
+  }
 
-    // 3. Northern Sanctum / Arbiter marker
-    const sancX = this._worldToBakedX(SANCTUM_POS.x);
-    const sancY = this._worldToBakedY(SANCTUM_POS.z);
-    ctx.strokeStyle = '#8ee4ff';
-    ctx.lineWidth = 2.2;
-    ctx.beginPath();
-    ctx.arc(sancX, sancY, 4.5, 0, Math.PI * 2);
-    ctx.stroke();
+  _updateShadows({ x, y, z }) {
+    this.playerX = x;
+    this.playerZ = z;
+    const originX = Math.floor((x - VIEW_RADIUS) / TILE), originZ = Math.floor((z - VIEW_RADIUS) / TILE);
+    if (originX !== this.originX || originZ !== this.originZ) {
+      this.originX = originX;
+      this.originZ = originZ;
+      this.paintedY = y;
+      this.shadowCtx.clearRect(0, 0, this.shadows.width, this.shadows.height);
+      for (const [key, tile] of this.tiles) {
+        const [tx, tz] = key.split(',').map(Number);
+        if (Math.abs(tx - originX) > KEEP || Math.abs(tz - originZ) > KEEP) this.tiles.delete(key);
+        else if (tile) this._paint(tile);
+      }
+      this._request();
+    } else if (Math.abs(y - this.paintedY) > REPAINT_CLIMB) {
+      this.paintedY = y;
+      for (const tile of this.tiles.values()) if (tile?.roofed) this._paint(tile);
+    }
   }
 
   toggle() {
@@ -167,13 +124,22 @@ export class ShadowMinimap {
     ctx.fillStyle = '#070910';
     ctx.fillRect(0, 0, s, s);
 
-    // Draw baked shadow terrain cropped around player (North-up so landmarks stay intuitive)
-    const srcW = (this.viewRadius * 2 / MAP_WORLD_X) * BAKED_RES;
-    const srcH = (this.viewRadius * 2 / MAP_WORLD_Z) * BAKED_RES;
-    const srcX = this._worldToBakedX(player.position.x) - srcW * 0.5;
-    const srcY = this._worldToBakedY(player.position.z) - srcH * 0.5;
+    this._updateShadows(player.position);
+    const cell = CELL * scale;
+    ctx.drawImage(
+      this.shadows,
+      half + (this.originX * TILE - player.position.x) * scale,
+      half + (this.originZ * TILE - player.position.z) * scale,
+      this.shadows.width * cell,
+      this.shadows.height * cell
+    );
 
-    ctx.drawImage(this.bakedCanvas, srcX, srcY, srcW, srcH, 0, 0, s, s);
+    // The Sanctum
+    ctx.strokeStyle = '#8ee4ff';
+    ctx.lineWidth = 2;
+    ctx.beginPath();
+    ctx.arc(half + (SANCTUM_POS.x - player.position.x) * scale, half + (SANCTUM_POS.z - player.position.z) * scale, 16, 0, Math.PI * 2);
+    ctx.stroke();
 
     // Draw live Watcher Focus Beam & Spotlight sweeping across the terrain!
     const fx = half + (watcher.focusPos.x - player.position.x) * scale;
@@ -215,15 +181,6 @@ export class ShadowMinimap {
     ctx.beginPath();
     ctx.arc(fx, fy, spotR, 0, Math.PI * 2);
     ctx.fill();
-
-    // The marked trails through the caves
-    ctx.strokeStyle = 'rgba(255, 184, 82, 0.75)';
-    ctx.lineWidth = 1.6;
-    for (const trail of CAVE_TRAILS) {
-      ctx.beginPath();
-      for (const [x, , z] of trail) ctx.lineTo(half + (x - player.position.x) * scale, half + (z - player.position.z) * scale);
-      ctx.stroke();
-    }
 
     // Speed Surges: small dots, only while they can be picked up
     ctx.fillStyle = '#ffe066';

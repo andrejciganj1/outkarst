@@ -12,8 +12,8 @@ import {
 import { GPUClipmapTerrain } from './gpuTerrain.js';
 import { createTerrainMaterial } from './terrainMaterial.js';
 import { addHaze } from './haze.js';
-import { caveCrystals, createTrailMarkers, crystalColor, setCrystalLight } from './crystals.js';
-import { CollisionCache } from './collision.js';
+import { caveCrystals, crystalColor, setCrystalLight } from './crystals.js';
+import { CollisionCache, solidsBetween } from './collision.js';
 import { SpeedSurges } from './surge.js';
 import {
   WORLD_HALF_X,
@@ -196,7 +196,6 @@ export function buildVolumetricWorld(scene, renderer) {
   }
   crystalInstMesh.instanceMatrix.needsUpdate = true;
   scene.add(crystalInstMesh);
-  scene.add(createTrailMarkers());
 
   const pooledCrystalLights = [];
   for (let i = 0; i < 3; i++) {
@@ -283,19 +282,8 @@ export function buildVolumetricWorld(scene, renderer) {
     registerExtraSolids(meshes, x = 0, z = 0, radius = 65) {
       extraSolidGroups.push({ meshes, x, z, radius, radiusSq: radius * radius });
     },
-    getExtraSolidsNear(x, z, padRadius = 0) {
-      const list = [];
-      for (let i = 0; i < extraSolidGroups.length; i++) {
-        const g = extraSolidGroups[i];
-        const dx = x - g.x;
-        const dz = z - g.z;
-        const r = g.radius + padRadius;
-        if (dx * dx + dz * dz <= r * r) {
-          const ms = g.meshes;
-          for (let j = 0; j < ms.length; j++) list.push(ms[j]);
-        }
-      }
-      return list;
+    getExtraSolidsBetween(from, to) {
+      return solidsBetween(extraSolidGroups, from, to);
     },
     getCollisionMeshesNear(x, z) {
       const list = collision.meshesNear(x, z);

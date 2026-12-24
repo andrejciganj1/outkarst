@@ -38,7 +38,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 
 ## Done, waiting for a full playtest
 
-- Caves between the canyons and the spires, land that rises away from the Arbiter, and a reach that grows with height. About 14% of the canyon ground is now exposed, none of the caves. No pits in the caves (`npm run pits`); the 26 known ones elsewhere are unchanged. Nobody has walked a whole marked trail yet.
+- Caves between the canyons and the spires, land that rises away from the Arbiter. The Arbiter sees the player from where the spires begin; the canyons and caves before them are safe from him, not from the towers. No pits in the caves (`npm run pits`); the 26 known ones elsewhere are unchanged. Nobody has walked all the way through them yet.
 - Hard landings with a limp, new Speed Surges, smoother terrain colours, tower eyes 10m above the deck (they see slightly further over low cover). The new sounds were never judged by ear.
 - Shadow maps are cached (about 40% less GPU time in the highlands) and the resolution drops when frames are slow. Next step if needed: rock behind the camera is still processed every frame (no culling of rings).
 - Cloud between the start and the Arbiter (`src/veil.js`). Built on a software GPU only: judge its movement and frame cost on a real one.
@@ -53,6 +53,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 
 ## Performance
 
+- **Draw distance** (measured December 2026): land is already drawn to the edge of the map; it is coarse beyond 2 km (60m voxels) and 4.8 km (140m), and flat ground hides much of it. About 850 thousand triangles in all, 500 thousand of them in the two outer rings. Voxels of 50m and 94m (192 per side) would bring those to over 900 thousand, and the outermost then hits its `maxVerts` of 1.8 million.
 - Tower and Arbiter raymarches recompute the full column context at every step. Reuse it, or skip empty space with the ceiling height. Measure first: `arbiter` is the most expensive scene in `npm run verify`.
 
 ## Dependencies

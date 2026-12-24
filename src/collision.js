@@ -146,6 +146,20 @@ export function rockBetween(collision, source, target, skip) {
   return raymarchWorldDensity(source, dir, fine, far, null, 5) >= 0 || raymarchWorldDensity(source, dir, skip, fine) >= 0;
 }
 
+// Meshes of the towers and pylons that a line of sight may cross, however far from either end they stand.
+// groups: { meshes, x, z, radiusSq }
+export function solidsBetween(groups, from, to) {
+  const list = [];
+  const abx = to.x - from.x, abz = to.z - from.z;
+  const lengthSq = abx * abx + abz * abz || 1;
+  for (const { meshes, x, z, radiusSq } of groups) {
+    const t = Math.max(0, Math.min(1, ((x - from.x) * abx + (z - from.z) * abz) / lengthSq));
+    const dx = from.x + abx * t - x, dz = from.z + abz * t - z;
+    if (dx * dx + dz * dz <= radiusSq) list.push(...meshes);
+  }
+  return list;
+}
+
 // Distance from the source to the first rock along dir, or -1. Uses the collision mesh wherever it is loaded, like
 // rockBetween, so a beam stops at the rock being drawn.
 export function rockAlong(collision, source, dir, skip, max) {

@@ -1,11 +1,11 @@
 import * as THREE from 'three/webgpu';
 import { attribute, cameraPosition, positionWorld, texture, uniform, vec2, vec4, wgslFn } from 'three/tsl';
 import { PULSAR_DIR } from './haze.js';
+import { REACH } from './sight.js';
 
 // The bank of cloud between the start of the map and the Arbiter. It is why he cannot see that far: whoever is beyond
-// his reach has it in front of him and gets glimpses at most, whoever is within it sees him clearly. It follows
-// watcherReach (watcher.js), so the two cannot drift apart. His light shines into it: a glow around him, and a patch
-// of light where his gaze passes behind it. The land below it stays in sight.
+// his reach has it in front of him and gets glimpses at most, whoever is within it sees him clearly. His light
+// shines into it: a glow around him, and a patch of light where his gaze passes behind it. The land below it stays in sight.
 //
 // Drawn as a few curtains, arcs around the Arbiter. Rock hides them like anything else, they move against each other as
 // the player walks, and each is only a strip of the screen. Within his reach none are drawn.
@@ -19,10 +19,8 @@ const CURTAINS = [
 ];
 const HALF_ARC = 1.35; // Radians to either side of south, where the start is
 const BOTTOM = 850, TOP = 4600; // Heights of the geometry; the cloud fades out before them
-const HIGH_TOP = 3700; // Where the cloud ends for those he cannot see...
-const SUNK_TOP = 1150; // ...and for those on high ground within his reach: a sea of cloud below them
-const CLEARING = 1400; // Metres beyond his reach over low ground over which the bank thins out
-const RISING = 0.1; // Share of the reach beyond its end over which the cloud closes in front of him
+const CLOUD_TOP = 3700;
+const CLOSING = 1400; // Metres beyond his reach over which the bank closes
 const EASE = 0.9; // Per second
 
 const smooth = (from, to, x) => {
@@ -35,11 +33,9 @@ export function glimpse(seconds) {
   return smooth(0.68, 0.86, 0.5 + 0.3 * Math.sin(seconds * 0.31) + 0.2 * Math.sin(seconds * 0.47 + 2));
 }
 
-// What stands between him and someone dist metres away along the ground, whom he could see up to reach metres away.
-// reachLow: how far he sees over low ground
-// amount: 0 no cloud at all, 1 the whole bank; height: 0 it lies below them, 1 it towers over him
-export function veilAt(dist, reach, reachLow) {
-  return { amount: smooth(reachLow, reachLow + CLEARING, dist), height: smooth(reach, reach * (1 + RISING), dist) };
+// How much cloud there is for someone dist metres from him along the ground: 0 none, 1 the whole bank
+export function veilAt(dist) {
+  return smooth(REACH, REACH + CLOSING, dist);
 }
 
 // Soft billows that repeat in both directions. r: the cloud, g: finer wisps
@@ -81,7 +77,7 @@ function createCloudTexture() {
 }
 
 // here: the pattern at this point; up: the same a little closer to the pulsar, for the shading
-// curtain: radius, cover, 0, 0; state: amount, height of the top, brightness of his light, how far it has parted
+// curtain: radius, cover, 0, 0; state: amount, 0, brightness of his light, how far it has parted
 const cloudColor = wgslFn(/* wgsl */ `
   fn veilCloud(p: vec3<f32>, cam: vec3<f32>, here: vec2<f32>, up: vec2<f32>, curtain: vec4<f32>, state: vec4<f32>, eye: vec3<f32>, gaze: vec3<f32>, light: vec3<f32>) -> vec4<f32> {
     let ray = p - cam;
@@ -90,7 +86,7 @@ const cloudColor = wgslFn(/* wgsl */ `
     let pattern = here.x * 0.82 + here.y * 0.18;
     // Ragged at the top, thinning out towards the ground so the land below stays in sight
     let height = p.y + (0.5 - pattern) * 1900.0;
-    let body = (1.0 - smoothstep(state.y - 700.0, state.y + 250.0, height)) * smoothstep(${BOTTOM + 50}.0, 1400.0, p.y);
+    let body = (1.0 - smoothstep(${CLOUD_TOP - 700}.0, ${CLOUD_TOP + 250}.0, height)) * smoothstep(${BOTTOM + 50}.0, 1400.0, p.y);
     let edge = 1.0 - curtain.y;
     let density = smoothstep(edge - 0.16, edge + 0.24, pattern) * body;
     let side = 1.0 - smoothstep(${(HALF_ARC - 0.4).toFixed(2)}, ${(HALF_ARC - 0.03).toFixed(2)}, abs(atan2(p.x - eye.x, p.z - eye.z)));
@@ -126,11 +122,12 @@ const cloudColor = wgslFn(/* wgsl */ `
 export class Veil {
   constructor(scene, eye) {
     this.eye = eye;
-    this.uState = uniform(new THREE.Vector4(1, HIGH_TOP, 1, 0));
+    this.uState = uniform(new THREE.Vector4(1, 0, 1, 0));
     this.uGaze = uniform(new THREE.Vector3(0, 0, 1));
     this.uLight = uniform(new THREE.Color());
     this.uTime = uniform(0);
-    this.amount = this.height = null; // Unknown until the first update
+    this.amount = 0;
+    this.jumped = true;
 
     const map = createCloudTexture();
     const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false });
@@ -164,14 +161,13 @@ export class Veil {
     });
   }
 
-  // veil: from veilAt; dist: metres from the player to him along the ground
+  // amount: from veilAt; dist: metres from the player to him along the ground
   // gaze: direction of the beam; light: its colour; strength: 1 on patrol, more when he is angry
-  update(dt, elapsed, { amount, height }, dist, gaze, light, strength) {
-    const k = this.amount === null ? 1 : 1 - Math.exp(-dt * EASE);
-    this.amount = (this.amount ?? 0) + (amount - (this.amount ?? 0)) * k;
-    this.height = (this.height ?? 0) + (height - (this.height ?? 0)) * k;
+  update(dt, elapsed, amount, dist, gaze, light, strength) {
+    this.amount += (amount - this.amount) * (this.jumped ? 1 : 1 - Math.exp(-dt * EASE));
+    this.jumped = false;
     const slowPulse = 0.9 + 0.1 * Math.sin(elapsed * 0.7) * Math.sin(elapsed * 0.31 + 1);
-    this.uState.value.set(this.amount, SUNK_TOP + (HIGH_TOP - SUNK_TOP) * this.height, strength * slowPulse, glimpse(elapsed));
+    this.uState.value.set(this.amount, 0, strength * slowPulse, glimpse(elapsed));
     this.uGaze.value.copy(gaze);
     this.uLight.value.copy(light);
     this.uTime.value = elapsed;
@@ -182,13 +178,8 @@ export class Veil {
     }
   }
 
-  // How much of him is hidden, 0..1
-  get hides() {
-    return this.amount * this.height;
-  }
-
   // After a jump (load, respawn): the cloud is there at once
   reset() {
-    this.amount = this.height = null;
+    this.jumped = true;
   }
 }
