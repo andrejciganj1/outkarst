@@ -4,24 +4,17 @@ import { rockBetween } from './collision.js';
 import { BurningGround } from './burn.js';
 import { Crown } from './crown.js';
 import { createGlowTexture } from './glow.js';
-import { bowlRise } from './terrainMath.js';
-import { findTopSurfaceY, raymarchWorldDensity, SANCTUM_POS } from './volumetricWorld.js';
+import { EYE, REACH_HIGH, watcherReach } from './sight.js';
+import { findTopSurfaceY, raymarchWorldDensity } from './volumetricWorld.js';
 
 // Colossal Astral Prism ("THE ARBITER") suspended 1.92 km above the Northern Sanctum!
-export const EYE_POS = new THREE.Vector3(SANCTUM_POS.x, 1920, SANCTUM_POS.z);
+export const EYE_POS = new THREE.Vector3(EYE.x, EYE.y, EYE.z);
 const SUN_SHADOW_REACH = 1200; // Metres to either side of the player
 const SUN_DISTANCE = 2400; // How far towards the Arbiter rock still casts shadows
 const SUN_STEP = 8; // Metres the player moves before the sun's shadows are drawn again
 const SHADOW_MAX_AGE = 1; // Seconds; in case something else changed, such as the set of lights
 const BEAM_SHADOW_MARGIN = 1.35; // The beam's shadow map is this much wider than the beam, so it can turn a little before a redraw
 const SHADOW_ROCK_REACH = 2300; // Beyond this from the player no rock casts shadows (rings 0 to 2)
-// How far away it can see someone standing at (x, y, z). High ground is seen from further: the tallest canyon peaks are
-// within reach, the canyons below them are not. Heights are above the bowl the land lies in.
-export const REACH_LOW = 7600, REACH_HIGH = 12800, HIGH_FROM = 600, HIGH_TO = 740;
-export function watcherReach(x, y, z) {
-  const t = Math.max(0, Math.min(1, (y - bowlRise(x, z) - HIGH_FROM) / (HIGH_TO - HIGH_FROM)));
-  return REACH_LOW + (REACH_HIGH - REACH_LOW) * t * t * (3 - 2 * t);
-}
 
 const BEAM_HALF_ANGLE = 0.044;
 const BEAM_CATCH_ANGLE = 0.037;
@@ -288,14 +281,13 @@ export class Watcher {
     dir.divideScalar(dist);
     if (rockBetween(this.world.collision, EYE_POS, playerHeadPos, 260)) return false;
 
-    // Also check nearby structures (Laser Towers & Sanctum obsidian pylons) for cover!
-    const solids = this.world.getExtraSolidsNear(playerHeadPos.x, playerHeadPos.z, 45);
+    // Towers and pylons anywhere in between: from this low, a tower's shadow is hundreds of metres long
+    const solids = this.world.getExtraSolidsBetween(EYE_POS, playerHeadPos);
     if (solids.length > 0) {
-      // Cast from player toward the Arbiter (short range covers any tower/pylon shading the player)
       const toEye = this._tmpVec2.copy(dir).negate();
       this._losRaycaster.set(playerHeadPos, toEye);
       this._losRaycaster.near = 0.25;
-      this._losRaycaster.far = Math.min(dist - 10, 160);
+      this._losRaycaster.far = dist - 10;
       if (this._losRaycaster.intersectObjects(solids, false).length > 0) {
         return false;
       }
