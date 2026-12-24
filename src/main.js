@@ -755,7 +755,7 @@ function animate(frameTime = performance.now()) {
         showSaveToast('SPEED SURGE ACTIVATED (14s)');
       }
     }
-    audio.update(dt, watcher, true);
+    audio.update(dt, watcher, true, player.airRush);
     updateHUD();
 
     // Throttle 2D minimap redraws to ~20fps (imperceptible visually, big CPU savings!)
