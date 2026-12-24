@@ -39,7 +39,9 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 ## Done, waiting for a full playtest
 
 - Caves between the canyons and the spires, land that rises away from the Arbiter. The Arbiter sees the player from where the spires begin; the canyons and caves before them are safe from him, not from the towers. No pits in the caves (`npm run pits`); the 26 known ones elsewhere are unchanged. Nobody has walked all the way through them yet.
+- Falling: wind, a wider and shaking view, and dust streaks that build with speed (`src/airRush.js`).
 - Hard landings with a limp, new Speed Surges, smoother terrain colours, tower eyes 10m above the deck (they see slightly further over low cover). The new sounds were never judged by ear.
+- Cards that explain climbing and the hook when mana unlocks them, and a message when the hook slips in soft ground.
 - Shadow maps are cached (about 40% less GPU time in the highlands) and the resolution drops when frames are slow. Next step if needed: rock behind the camera is still processed every frame (no culling of rings).
 - Cloud between the start and the Arbiter (`src/veil.js`). Built on a software GPU only: judge its movement and frame cost on a real one.
 - Haze, mist, tower lights and filmic contrast for a sense of scale; railings gone; 36 towers, denser towards the Arbiter; a new Arbiter with a readable gaze, burning ground and sound.
