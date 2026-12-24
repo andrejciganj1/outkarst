@@ -27,7 +27,7 @@ const WORST_FALL = 350;
 const LIMP_FROM = 0.28; // How hard a landing has to be to leave a limp: a fall of about 28m
 const JUMP_VELOCITY = 8.8; // ~1.75m grounded hop
 
-const GRAPPLE_MAX_RANGE = 60.0; // Links most of the spires to a neighbour
+export const GRAPPLE_MAX_RANGE = 60.0; // Links most of the spires to a neighbour
 const GRAPPLE_MIN_RANGE = 3.2;
 const GRAPPLE_PULL_SPEED = 32.0;
 const GRAPPLE_COOLDOWN = 0.42;
