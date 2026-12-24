@@ -673,14 +673,19 @@ export class Player {
     const fall = this._impact ** 2 / (2 * GRAVITY);
     this._impact = 0;
     if (fall > HARMLESS_FALL) {
-      this._slam = Math.min(1, Math.sqrt((fall - HARMLESS_FALL) / (WORST_FALL - HARMLESS_FALL)) * 0.98 + 0.02);
-      this._slamTime = 0;
-      this._slamSide = Math.random() < 0.5 ? -1 : 1;
-      if (this._slam > LIMP_FROM) {
-        this.limp = Math.max(this.limp, 2.5 + 14 * (this._slam - LIMP_FROM) / (1 - LIMP_FROM));
-        this._limpDepth = Math.max(this.limping, 0.4 + 0.6 * this._slam);
+      const slam = Math.min(1, Math.sqrt((fall - HARMLESS_FALL) / (WORST_FALL - HARMLESS_FALL)) * 0.98 + 0.02);
+      // A small drop right after a big one must not cut the big one short
+      if (slam > this._slam * Math.exp(-this._slamTime * (4.5 - 3 * this._slam))) {
+        this._slam = slam;
+        this._slamTime = 0;
+        this._slamSide = Math.random() < 0.5 ? -1 : 1;
       }
-      callbacks?.onFall?.(this._slam);
+      if (slam > LIMP_FROM) {
+        const depth = Math.max(this.limping, 0.4 + 0.6 * slam);
+        this.limp = Math.max(this.limp, 2.5 + 14 * (slam - LIMP_FROM) / (1 - LIMP_FROM));
+        this._limpDepth = depth;
+      }
+      callbacks?.onFall?.(slam);
     }
 
     // Not while rising: floors do not catch the feet then, so they may dip into a slope for a moment

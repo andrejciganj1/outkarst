@@ -7,7 +7,7 @@ import { CAVES, cavernAt, sampleColumnContext, sampleWorldDensityWithColumn, tal
 // daylight, is worked out on the GPU whenever terrain is built (caveLight in gpuTerrain.js) and drawn by the terrain material.
 
 export const CRYSTAL_REACH = 90; // Metres
-const CELL = 100, SPAN = 22, SLOTS = 6; // The table the GPU looks them up in, around one ring
+const CELL = 100, SPAN = 22, SLOTS = 8; // The table the GPU looks them up in, around one ring (just under the 64 KB a uniform may have)
 export const CRYSTAL_TABLE = { CELL, SPAN, SLOTS, SIZE: 4 + SPAN * SPAN * SLOTS * 4 };
 
 // Blue where the caves begin at the canyons, green towards the spires, so that the colour tells how far through one is
@@ -17,7 +17,14 @@ export const crystalColor = () => {
   return mix(vec3(0.10, 1, 0.34), vec3(0.16, 0.46, 1), t);
 };
 
-// The floor below y, or null if y is not in the open
+// The same for the lights of the crystals outside
+export function setCrystalLight(color, z) {
+  const t = smoothstep(z, 1700, 2900) * (1 - smoothstep(z, 3800, 4300));
+  return color.setRGB(0.10 + 0.06 * t, 1 - 0.54 * t, 0.34 + 0.66 * t);
+}
+const smoothstep = THREE.MathUtils.smoothstep;
+
+// The floor below y in thick rock, or null if there is none or y is not in the open
 function floorBelow(x, y, z, col) {
   const solid = (h) => sampleWorldDensityWithColumn(x, h, z, col) > 0;
   if (solid(y) || solid(y - 3)) return null;
@@ -28,7 +35,7 @@ function floorBelow(x, y, z, col) {
       const mid = (lo + hi) / 2;
       if (solid(mid)) lo = mid; else hi = mid;
     }
-    return lo;
+    return solid(lo - 2) && solid(lo - 5) ? lo : null; // Thin rock is pruned from the terrain
   }
   return null;
 }
@@ -83,7 +90,8 @@ export function caveCrystals() {
 // Fills the table for a ring centred on x, z
 export function fillCrystalTable(table, crystals, x, z) {
   table.fill(0);
-  const minX = x - CELL * SPAN / 2, minZ = z - CELL * SPAN / 2;
+  // At fixed places in the world: where a cell is full, the same crystals have to be left out every time
+  const minX = (Math.floor(x / CELL) - SPAN / 2) * CELL, minZ = (Math.floor(z / CELL) - SPAN / 2) * CELL;
   table[0] = minX;
   table[1] = minZ;
   for (const c of crystals) {

@@ -202,10 +202,6 @@ export class DreadAudio {
     });
   }
 
-  /**
-   * Colossal deep horn/groan when the Watcher's peripheral vision senses you
-   * and it begins rotating its focus toward you!
-   */
   // A hard landing, strength 0..1: a thud that gets deeper and longer, then a crunch, a groan of pain and ringing ears
   playFall(strength) {
     if (!this.initialized || !this.ctx) return;
@@ -254,6 +250,10 @@ export class DreadAudio {
     }
   }
 
+  /**
+   * Colossal deep horn/groan when the Watcher's peripheral vision senses you
+   * and it begins rotating its focus toward you!
+   */
   playWatcherAlert() {
     if (!this.initialized || !this.ctx) return;
     this.playThunder(0.75, 0.7);

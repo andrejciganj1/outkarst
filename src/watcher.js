@@ -68,21 +68,21 @@ export class Watcher {
     this._beamRayFrame = 0;
     this._cachedBeamHit = { point: this.focusPos.clone(), distance: 4800 };
 
-    this.patrolPoints = [
-      new THREE.Vector3(-1200, 20, -1200),
-      new THREE.Vector3(980, 20, -2200),
-      new THREE.Vector3(1400, 20, -4100),
-      new THREE.Vector3(-920, 20, -5200),
-      new THREE.Vector3(520, 20, -6400),
-      new THREE.Vector3(-1450, 20, -3400),
-      new THREE.Vector3(760, 20, 3060), // The tallest canyon peaks
-      new THREE.Vector3(-240, 20, 4300),
-      new THREE.Vector3(240, 20, -600),
-      new THREE.Vector3(-640, 20, -6600),
-      new THREE.Vector3(1150, 20, -1600),
-      new THREE.Vector3(180, 20, 800), // The giant spire
+    this.patrolPoints = [ // y: above the ground
+      new THREE.Vector3(-1200, 2, -1200),
+      new THREE.Vector3(980, 2, -2200),
+      new THREE.Vector3(1400, 2, -4100),
+      new THREE.Vector3(-920, 2, -5200),
+      new THREE.Vector3(520, 2, -6400),
+      new THREE.Vector3(-1450, 2, -3400),
+      new THREE.Vector3(760, 2, 3060), // The tallest canyon peaks
+      new THREE.Vector3(-240, 2, 4300),
+      new THREE.Vector3(240, 2, -600),
+      new THREE.Vector3(-640, 2, -6600),
+      new THREE.Vector3(1150, 2, -1600),
+      new THREE.Vector3(180, -5, 800), // The giant spire; just below its top, or the beam passes over it
     ].map((p) => {
-      p.y = findTopSurfaceY(p.x, p.z) + 2;
+      p.y += findTopSurfaceY(p.x, p.z);
       return p;
     });
 

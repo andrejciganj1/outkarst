@@ -1109,7 +1109,9 @@ fn caveLight(p: vec3<f32>, n: vec3<f32>, weight: f32) -> u32 {
     if (air > 1e4) { sky += w; }
   }
   let day = min(1.0, 1.2 * sky / max(all, 0.01));
-  let sun = select(0.0, 1.0, openAir(start, vec3<f32>(${PULSAR_DIR.join(', ')}), 300.0) > 1e4);
+  // Where the ray leaves the ring nobody knows; then go by how open the sky is
+  let air = openAir(start, vec3<f32>(${PULSAR_DIR.join(', ')}), 300.0);
+  let sun = select(select(0.0, 1.0, air > 1e4), smoothstep(0.25, 0.6, day), air < 0.0);
 
   var glow = 0.0;
   let home = vec2<i32>(floor((p.xz - crystals.corner.xy) / ${CRYSTAL_TABLE.CELL.toFixed(1)}));

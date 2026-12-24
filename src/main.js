@@ -109,6 +109,12 @@ let runTime = 0;
 let lastAutoSavePos = new THREE.Vector3(0, 0, 9999);
 let saveToastTimer = null;
 const hurt = { strength: 0, age: 0 }; // The last hard landing
+// How much of it is left, 1..0
+const hurtLeft = () => Math.max(0, 1 - hurt.age / (0.5 + 3.5 * hurt.strength));
+function clearHurt() {
+  hurt.strength = 0;
+  hurtOverlay.style.opacity = '0';
+}
 let trailShown = false; // The hint about the trails in the caves, once per visit
 
 const SAVE_KEY = 'outkarst_save_v6';
@@ -174,6 +180,7 @@ function updateReturn(dt) {
   const site = mana.last;
   if (site) player.loadSaveState({ ...player.getSaveState(), x: site.x, y: site.y + 1, z: site.z });
   else player.reset();
+  clearHurt();
   lastAutoSavePos.copy(player.position);
   showSaveToast(site ? 'BACK AT YOUR LAST MANA' : 'BACK AT THE START');
 }
@@ -268,7 +275,7 @@ function loadProgressAndPlay() {
   runTime = save.runTime ?? 0;
   lastAutoSavePos.copy(player.position);
   beamFlash.style.opacity = '0';
-  hurt.strength = 0;
+  clearHurt();
   gameState = 'PLAYING';
   showOnlyOverlay(null);
   lockPointer();
@@ -294,7 +301,7 @@ function startOrResumeGame(isFreshReset = false) {
     runTime = 0;
     lastAutoSavePos.copy(player.position);
     beamFlash.style.opacity = '0';
-    hurt.strength = 0;
+    clearHurt();
   }
   gameState = 'PLAYING';
   showOnlyOverlay(null);
@@ -304,6 +311,7 @@ function startOrResumeGame(isFreshReset = false) {
 function triggerCaught(reason = 'CONSUMED BY ITS GAZE') {
   if (gameState !== 'PLAYING') return;
   gameState = 'CAUGHT';
+  clearHurt();
   audio.playCaught();
   document.exitPointerLock?.();
   const caughtHeading = overlayCaught.querySelector('h1');
@@ -324,6 +332,7 @@ function triggerCaught(reason = 'CONSUMED BY ITS GAZE') {
 function triggerVictory() {
   if (gameState !== 'PLAYING') return;
   gameState = 'VICTORY';
+  clearHurt();
   audio.playVictory();
   document.exitPointerLock?.();
   victoryStats.textContent = `You crossed Outkarst in ${runTime.toFixed(1)}s and reached the shelter of the Sanctum.`;
@@ -636,8 +645,7 @@ function updateHUD() {
   }
 
   // Red at once, fading over up to 4 seconds; after high falls the pain comes back in pulses
-  const lasts = 0.5 + 3.5 * hurt.strength;
-  const left = Math.max(0, 1 - hurt.age / lasts);
+  const left = hurtLeft();
   const pulse = 1 - 0.3 * hurt.strength * (0.5 - 0.5 * Math.cos(hurt.age * 7.5));
   hurtOverlay.style.opacity = hurt.strength > 0 ? (Math.min(1, 0.12 + 0.9 * hurt.strength) * left * pulse).toFixed(3) : '0';
   if (left === 0) hurt.strength = 0;
@@ -673,11 +681,12 @@ function animate(frameTime = performance.now()) {
       onFootstep: (vol) => audio.playFootstep(vol),
       onPick: () => audio.playPick(),
       onFall: (strength) => {
+        audio.playFall(strength);
+        if (strength < hurt.strength * hurtLeft()) return;
         hurt.strength = strength;
         hurt.age = 0;
         hurtOverlay.style.setProperty('--reach', strength.toFixed(2));
         hurtOverlay.style.setProperty('--dark', (strength * 0.9).toFixed(2));
-        audio.playFall(strength);
       },
       onGrappleRelease: () => audio.playGrappleRelease(),
     });
@@ -707,7 +716,7 @@ function animate(frameTime = performance.now()) {
       showSaveToast(count === MANA_FOR_CLIMBING ? 'CLIMBING UNLOCKED · HOLD W AT A WALL' : count === MANA_FOR_HOOK ? 'GRAPPLING HOOK UNLOCKED · LEFT CLICK' : count < MANA_FOR_FULL ? `MANA ${count} / ${MANA_FOR_FULL} · STAMINA RAISED` : count === MANA_FOR_FULL ? 'FULL STAMINA' : 'STAMINA RESTORED');
     });
 
-    // Check Speed Surge buff pickups (beyond the Arbiter's reach)
+    // Check Speed Surge buff pickups
     for (let i = 0; i < world.speedBuffs.length; i++) {
       const b = world.speedBuffs[i];
       if (b.cooldown > 0) continue;

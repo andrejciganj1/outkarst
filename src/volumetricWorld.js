@@ -12,7 +12,7 @@ import {
 import { GPUClipmapTerrain } from './gpuTerrain.js';
 import { createTerrainMaterial } from './terrainMaterial.js';
 import { addHaze } from './haze.js';
-import { caveCrystals, createTrailMarkers, crystalColor } from './crystals.js';
+import { caveCrystals, createTrailMarkers, crystalColor, setCrystalLight } from './crystals.js';
 import { CollisionCache } from './collision.js';
 import { SpeedSurges } from './surge.js';
 import {
@@ -206,7 +206,7 @@ export function buildVolumetricWorld(scene, renderer) {
     pooledCrystalLights.push(pl);
   }
 
-  // 5. Instanced Speed Surge Buffs (beyond the Arbiter's reach)
+  // 5. Instanced Speed Surge Buffs (out of the Arbiter's reach, except on some high ground)
   const speedBuffs = [];
 
   const BUFF_COUNT = 90;
@@ -363,6 +363,7 @@ export function buildVolumetricWorld(scene, renderer) {
             if (a) {
               pl.visible = true;
               pl.position.set(a.x, a.y, a.z);
+              setCrystalLight(pl.color, a.z);
             } else {
               pl.visible = false;
             }
