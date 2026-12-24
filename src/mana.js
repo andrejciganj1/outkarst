@@ -3,7 +3,7 @@ import { dot, max, normalView, positionViewDirection, pow, vec3 } from 'three/ts
 import { createGlowTexture } from './glow.js';
 
 export const START_STAMINA = 0.4; // Of a full bar
-export const MANA_FOR_FULL = 12; // Two for each kind of terrain
+export const MANA_FOR_FULL = 14; // Two for each kind of terrain
 export const MANA_FOR_CLIMBING = 2; // The first four can be reached on foot
 export const MANA_FOR_HOOK = 5; // With climbing
 const PICKUP_RADIUS = 3.5;
@@ -14,21 +14,24 @@ const MOTES = 5;
 // Three in each kind of terrain, y is the ground. All can be reached and left on foot or by climbing, are clear of the
 // towers, and within the Arbiter's reach lie in its shadow. Ids are stored in saves.
 export const MANA_SITES = [
-  { id: 'm0', region: 'shelves', x: 244, y: 882.5, z: 7153 },
-  { id: 'm1', region: 'shelves', x: -849, y: 662.3, z: 6294 },
-  { id: 'm2', region: 'shelves', x: 897, y: 642.7, z: 5599 },
-  { id: 'm3', region: 'warm', x: -498, y: 701.3, z: 4602 },
-  { id: 'm4', region: 'warm', x: 698, y: 665.2, z: 3598 },
-  { id: 'm5', region: 'warm', x: -966, y: 351.2, z: 2587 },
-  { id: 'm6', region: 'spires', x: 413, y: 741.2, z: 1555 },
-  { id: 'm7', region: 'spires', x: -713, y: 381.8, z: 925 },
-  { id: 'm8', region: 'spires', x: 918, y: 459.6, z: 120 },
-  { id: 'm9', region: 'arches', x: -631, y: 531.9, z: -905 },
-  { id: 'm10', region: 'arches', x: 497, y: 382.8, z: -1703 },
-  { id: 'm11', region: 'arches', x: -1001, y: 330.4, z: -2499 },
-  { id: 'm12', region: 'dunes', x: 719, y: 353.7, z: -3248 },
-  { id: 'm13', region: 'dunes', x: -346, y: 424.7, z: -4184 },
-  { id: 'm14', region: 'dunes', x: 1000, y: 394.7, z: -4884 },
+  { id: 'm0', region: 'shelves', x: 258, y: 1562.8, z: 7160 },
+  { id: 'm1', region: 'shelves', x: -856, y: 1242.1, z: 6301 },
+  { id: 'm2', region: 'shelves', x: 897, y: 1142.6, z: 5599 },
+  { id: 'm3', region: 'warm', x: -498, y: 1124.8, z: 4602 },
+  { id: 'm4', region: 'warm', x: 698, y: 1009.8, z: 3598 },
+  { id: 'm5', region: 'warm', x: -898, y: 984.5, z: 3598 },
+  { id: 'm18', region: 'caves', x: 148, y: 611.5, z: 2203 }, // Under the opening of the great hall
+  { id: 'm19', region: 'caves', x: -936, y: 542.6, z: 2171 },
+  { id: 'm20', region: 'caves', x: 872, y: 616.9, z: 2333 },
+  { id: 'm6', region: 'spires', x: 52, y: 589.9, z: 1000 },
+  { id: 'm7', region: 'spires', x: -713, y: 554.4, z: 925 },
+  { id: 'm8', region: 'spires', x: 918, y: 593.1, z: 120 },
+  { id: 'm9', region: 'arches', x: -631, y: 620.5, z: -905 },
+  { id: 'm10', region: 'arches', x: 497, y: 443.1, z: -1703 },
+  { id: 'm11', region: 'arches', x: -1001, y: 370.2, z: -2499 },
+  { id: 'm12', region: 'dunes', x: 719, y: 375.8, z: -3248 },
+  { id: 'm13', region: 'dunes', x: -346, y: 432, z: -4184 },
+  { id: 'm14', region: 'dunes', x: 1000, y: 397.3, z: -4884 },
   { id: 'm15', region: 'crater', x: -884, y: 242, z: -6569 },
   { id: 'm16', region: 'crater', x: 876, y: 219.1, z: -6686 },
   { id: 'm17', region: 'crater', x: 1105, y: 198.4, z: -7875 },

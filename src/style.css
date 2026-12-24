@@ -45,6 +45,18 @@ body {
   z-index: 2;
 }
 
+/* A hard landing: blood at the edges, then darkness closing in (main.js sets both) */
+#hurt {
+  position: fixed;
+  inset: 0;
+  pointer-events: none;
+  z-index: 2;
+  opacity: 0;
+  background:
+    radial-gradient(ellipse at center, transparent calc(100% - var(--reach, 0) * 95%), rgba(0, 0, 0, var(--dark, 0)) calc(130% - var(--reach, 0) * 30%)),
+    radial-gradient(ellipse at center, rgba(150, 8, 4, calc(var(--reach, 0) * 0.28)) 0%, rgba(170, 10, 4, 0.85) 100%);
+}
+
 #beam-flash {
   position: fixed;
   inset: 0;

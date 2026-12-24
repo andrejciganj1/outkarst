@@ -22,6 +22,9 @@ const CROUCH_SPEED = 4.0;
 const FLASHLIGHT_INTENSITY = 115;
 const FLASHLIGHT_CLIMBING = 5; // Rock at arm's length would be plain white at full power
 const GRAVITY = 22.0; // Climb (hold W at a wall) or use the Grappling Hook (LMB) to scale cliffs
+const HARMLESS_FALL = 3; // Metres. Higher ones hurt, though only in how they look and sound
+const WORST_FALL = 350;
+const LIMP_FROM = 0.28; // How hard a landing has to be to leave a limp: a fall of about 28m
 const JUMP_VELOCITY = 8.8; // ~1.75m grounded hop
 
 const GRAPPLE_MAX_RANGE = 60.0; // Links most of the spires to a neighbour
@@ -81,7 +84,7 @@ export class Player {
     this.isMoving = false;
     this.flashlightOn = false;
 
-    this.flashlight = new THREE.SpotLight(0xdceeff, 0, 115, 0.58, 0.45, 1.3);
+    this.flashlight = new THREE.SpotLight(0xdceeff, 0, 115, 0.68, 0.85, 1.3);
     this.flashlight.position.set(0.18, -0.14, -0.1);
     this.flashlightTarget = new THREE.Object3D();
     this.flashlightTarget.position.set(0, -0.06, -12);
@@ -108,6 +111,13 @@ export class Player {
     this._tremorTime = 0;
     this._jolt = 0; // Camera kick from a pick hitting rock, 1 fading to 0
     this._joltSide = 1;
+    this._slam = 0; // How hard the last landing was, 0..1
+    this._slamTime = 10; // Seconds since
+    this._slamSide = 1;
+    this.limp = 0; // Seconds left
+    this._limpDepth = 0; // 0..1
+    this._limpSway = 0;
+    this._impact = 0; // Downward speed at the moment of landing
     this._offWall = false;
     this._safePos = new THREE.Vector3();
     this._hasSafePos = false;
@@ -195,6 +205,9 @@ export class Player {
     this.climber.reset();
     this.picks.reset();
     this._jolt = 0;
+    this._slamTime = 10;
+    this._impact = 0;
+    this.limp = this._limpSway = 0;
     this._offWall = false;
     this._hasSafePos = false;
     this.world.ensureChunksAround(this.position.x, this.position.z);
@@ -333,6 +346,9 @@ export class Player {
     this.climber.reset();
     this.picks.reset();
     this._jolt = 0;
+    this._slamTime = 10;
+    this._impact = 0;
+    this.limp = this._limpSway = 0;
     this._offWall = false;
     this._hasSafePos = false;
     this.position.set(data.x, data.y + 0.5, data.z);
@@ -357,16 +373,26 @@ export class Player {
     );
   }
 
+  // How bad the limp is right now, 0..1; it wears off over the last seconds
+  get limping() {
+    return this._limpDepth * Math.min(1, this.limp / 4);
+  }
+
   _syncCamera(bobOffset) {
     this.camera.position.set(
       this.position.x + this.climber.head.x,
       this.position.y + this.eyeHeight + bobOffset + this.climber.head.y,
       this.position.z + this.climber.head.z
     );
-    const roll = -this._jolt * this._joltSide * 0.02;
+    // A landing: the knees give way and the view sinks, tips over and comes back up, all slower the higher the fall
+    const since = this._slamTime, slam = this._slam;
+    const down = slam * Math.min(1, since / 0.07) * Math.exp(-since * (4.5 - 3 * slam));
+    const rattle = slam * Math.exp(-since * 7) * 0.05;
+    this.camera.position.y -= Math.min(this.eyeHeight - 0.4, down * 1.05);
+    const roll = -this._jolt * this._joltSide * 0.02 + down * this._slamSide * 0.2 + Math.sin(since * 71) * rattle + this._limpSway * 0.045;
     const t = this._tremorTime, shake = this.tremor * 0.0045; // Small: the player still has to aim
     const shakeX = (Math.sin(t * 41) + Math.sin(t * 67 + 1)) * shake, shakeY = (Math.sin(t * 37 + 2) + Math.sin(t * 59)) * shake * 0.6;
-    this._euler.set(this.pitch - this._jolt * 0.032 + shakeX, this.yaw + shakeY, roll + shakeY, 'YXZ');
+    this._euler.set(this.pitch - this._jolt * 0.032 + shakeX - down * 0.22 + Math.sin(since * 83) * rattle, this.yaw + shakeY, roll + shakeY, 'YXZ');
     this.camera.quaternion.setFromEuler(this._euler);
   }
 
@@ -407,7 +433,10 @@ export class Player {
     }
 
     const boostMult = this.speedBoostTimer > 0 ? 1.85 : 1.0;
-    const speed =
+    // Slow while the weight is on the bad leg, quicker on the good one. A Speed Surge carries one over it.
+    this.limp = Math.max(0, this.limp - dt);
+    const limping = boostMult > 1 ? 0 : this.limping;
+    const speed = (1 - limping * (0.38 + 0.24 * Math.sin(this.bobPhase / 2))) *
       (this.isCrouching ? CROUCH_SPEED : this.isSprinting ? SPRINT_SPEED : WALK_SPEED) * boostMult;
 
     const collisionMeshes = this.world.getCollisionMeshesNear(this.position.x, this.position.z);
@@ -432,18 +461,22 @@ export class Player {
     // Head-bob & footsteps
     const horizSpeed = Math.hypot(this.velocity.x, this.velocity.z);
     let bobOffset = 0;
+    this._limpSway *= Math.exp(-dt * 6);
     if (this.isGrounded && horizSpeed > 0.6) {
       const bobFreq = this.isSprinting ? 13.5 : this.isCrouching ? 6.8 : 9.6;
       const bobAmp = this.isSprinting ? 0.062 : this.isCrouching ? 0.024 : 0.04;
       this.bobPhase += dt * bobFreq;
-      bobOffset = Math.sin(this.bobPhase) * bobAmp;
+      bobOffset = Math.sin(this.bobPhase) * bobAmp - limping * 0.11 * Math.max(0, Math.sin(this.bobPhase / 2)) ** 2;
+      this._limpSway = Math.sin(this.bobPhase / 2 - 0.4) * limping;
 
       this.stepAccum += dt * horizSpeed;
       const stride = this.isSprinting ? 2.6 : this.isCrouching ? 1.5 : 1.95;
       if (this.stepAccum >= stride) {
         this.stepAccum = 0;
         if (callbacks?.onFootstep) {
-          callbacks.onFootstep(this.isCrouching ? 0.35 : this.isSprinting ? 1.0 : 0.65);
+          // The bad foot drags, the good one lands heavily
+          const weight = 1 + limping * (Math.sin(this.bobPhase / 2) > 0 ? -0.6 : 0.7);
+          callbacks.onFootstep((this.isCrouching ? 0.35 : this.isSprinting ? 1.0 : 0.65) * weight);
         }
       }
     }
@@ -478,6 +511,7 @@ export class Player {
     if (climbing) climber.update(dt, rock, moveF, moveR);
     climber.updateHead(dt, rock);
     this._tremorTime = (this._tremorTime + dt) % 1000;
+    this._slamTime = Math.min(10, this._slamTime + dt);
     this._jolt *= Math.exp(-dt * 8);
     this.picks.update(dt, this, rock, (side) => {
       this._jolt = 1;
@@ -615,6 +649,7 @@ export class Player {
           const floorY = rayTopY - floorHits[0].distance;
           if (this.position.y <= floorY + 0.22 && this.velocity.y <= 0) {
             this.position.y = floorY;
+            this._impact = Math.max(this._impact, -this.velocity.y);
             this.velocity.y = 0;
             groundedThisFrame = true;
           }
@@ -635,6 +670,18 @@ export class Player {
     }
 
     this.isGrounded = groundedThisFrame;
+    const fall = this._impact ** 2 / (2 * GRAVITY);
+    this._impact = 0;
+    if (fall > HARMLESS_FALL) {
+      this._slam = Math.min(1, Math.sqrt((fall - HARMLESS_FALL) / (WORST_FALL - HARMLESS_FALL)) * 0.98 + 0.02);
+      this._slamTime = 0;
+      this._slamSide = Math.random() < 0.5 ? -1 : 1;
+      if (this._slam > LIMP_FROM) {
+        this.limp = Math.max(this.limp, 2.5 + 14 * (this._slam - LIMP_FROM) / (1 - LIMP_FROM));
+        this._limpDepth = Math.max(this.limping, 0.4 + 0.6 * this._slam);
+      }
+      callbacks?.onFall?.(this._slam);
+    }
 
     // Not while rising: floors do not catch the feet then, so they may dip into a slope for a moment
     if (!this.isGrounded && !this.isGrappling && this.velocity.y <= 0) this._escapeRock(collisionMeshes);

@@ -1,6 +1,6 @@
 # The 15 km world
 
-Status: all six regions are built. Length, canyons, spires, arches and the rule that the hook fails in canyon rock have been played and liked; dunes, crater and shelves wait for a playtest. About 44% of the sand is hidden from the Arbiter at their start and 16% at their end; inside the crater about 11% is, under table rocks. All 36 tower ramps can be walked (`tests/towers.test.mjs`). Next: the last pits, full checks and a playtest from start to Sanctum. Ships as one change, because it breaks saves.
+Status: all seven regions are built (the caves were added later, on branch `caves-and-bowl`, together with land that rises 700m from the Arbiter to the start). Length, canyons, spires, arches and the rule that the hook fails in canyon rock have been played and liked; dunes, crater and shelves wait for a playtest. About 44% of the sand is hidden from the Arbiter at their start and 16% at their end; inside the crater about 11% is, under table rocks. All 36 tower ramps can be walked (`tests/towers.test.mjs`). Next: the last pits, full checks and a playtest from start to Sanctum. Ships as one change, because it breaks saves.
 
 ## Today, measured
 
@@ -25,9 +25,10 @@ Start at z 7500, Sanctum at z -7500. Borders wander and blend over several hundr
 
 | km from start | Region | Shape | How it plays | Landmark |
 |---|---|---|---|---|
-| 0 to 2.5 | Shelves | Level steps of rock with 20m walls, undercut or ramped, and loose stacks of slabs | Learn climbing and hiding | A slab 390m long leaning over the first valley, at x -30, z 7075; its top can be walked |
-| 2.5 to 5.5 | Canyons | Flat plateaus cut by deep, narrow, winding canyons | Rim: fast but seen. Bottom: hidden but slow | One canyon far deeper than the rest, crossed by a natural bridge |
-| 5.5 to 8 | Spires | Separate rock pillars, 40-90m wide, on a low floor | Dash from pillar to pillar; climb one to scout | The giant: a stepped spire about 510m tall at x 180, z 800, climbable to the top |
+| 0 to 2.5 | Shelves | Level steps of rock with 20m walls, undercut or ramped, and loose stacks of slabs | Learn climbing and hiding | A slab 390m long leaning over the first valley, at x -150, z 7075; its top can be walked |
+| 2.5 to 4.6 | Canyons | Flat plateaus cut by deep, narrow, winding canyons | Rim: fast but seen. Bottom: hidden but slow | One canyon far deeper than the rest, crossed by a natural bridge |
+| 4.6 to 6.1 | Caves | A limestone plateau with a two-storey labyrinth inside, sinkholes, and open courts with stepped walls | Inside: safe but easy to get lost. On top: fast and open | The great hall, about 110m high, open to the sky, at x 150, z 2200 |
+| 6.1 to 8 | Spires | Separate rock pillars, 40-90m wide, on a low floor | Dash from pillar to pillar; climb one to scout | The giant: a stepped spire about 510m tall at x 180, z 800, climbable to the top |
 | 8 to 10.5 | Arches | Large arches, windows and open caverns | Mostly sheltered from the Arbiter, dark, easy to lose your way | A giant arch about 240m high at x 180, z -1750, over the route |
 | 10.5 to 13 | Dunes | Long smooth ridges, few rock islands | Almost no climbing; time the Arbiter's gaze, use the lee sides | A half-buried ring of rock, 150m in radius, at x 180, z -4150 |
 | 13 to 15 | Crater | Terraces down to the Sanctum behind a broken rim wall | Find a gap or climb the rim, then the final descent | The rim itself, 1450m from the Sanctum, with seven gaps |

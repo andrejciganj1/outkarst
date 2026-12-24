@@ -5,6 +5,7 @@ export const SPAWN_X = -40;
 export const SPAWN_Z = 7500;
 export const SANCTUM_X = 0;
 export const SANCTUM_Z = -7500; // 15 km from the start
+export const SPAWN_LAND = 1480; // Height of the land around the start
 export const SANCTUM_WIN_RADIUS = 34;
 
 // CPU LOD0 Collision Proxy Grid (matches GPU Ring 0 5m isotropic voxels!)
@@ -113,6 +114,15 @@ function smoothstep(e0, e1, x) {
   return t * t * (3 - 2 * t);
 }
 
+// The land rises like a bowl around the Arbiter, so that it and the player see each other from further away.
+// Nothing changes near it, where the final run is tuned. Metres of rise, at the start's distance.
+export const BOWL = { FROM: 2000, SPAN: 13000, RISE: 700 };
+
+export function bowlRise(x, z) {
+  const t = Math.max(0, Math.hypot(x - SANCTUM_X, z - SANCTUM_Z) - BOWL.FROM) / BOWL.SPAN;
+  return BOWL.RISE * t * t;
+}
+
 export function getMacroElevation(x, z) {
   const rSanctum = Math.hypot(x - SANCTUM_X, z - SANCTUM_Z);
 
@@ -120,11 +130,11 @@ export function getMacroElevation(x, z) {
   const ridges = Math.abs(fbm2(x * 0.00024 - 5.2, z * 0.00024 + 4.4, 2));
   const plates = fbm2(x * 0.00038 + 9.8, z * 0.00038 + 2.1, 2);
 
-  let macro = 380 + continent * 340 + ridges * 240 + plates * 130;
+  let macro = 380 + continent * 340 + ridges * 240 + plates * 130 + bowlRise(x, z);
 
   const dSpawn = Math.hypot(x - SPAWN_X, z - SPAWN_Z);
   const spawnBlend = 1 - smoothstep(260, 1350, dSpawn);
-  macro = macro * (1 - spawnBlend) + 780 * spawnBlend;
+  macro = macro * (1 - spawnBlend) + SPAWN_LAND * spawnBlend;
 
   const sanctumBlend = smoothstep(420, 2600, rSanctum);
   macro = 20 * (1 - sanctumBlend) + macro * sanctumBlend;
@@ -133,19 +143,20 @@ export function getMacroElevation(x, z) {
 }
 
 // Regions along Z. Borders wander and fade instead of being straight lines. warm: canyons
-// (canyonColumn), spires: spireColumn, arches: archColumn, dunes: duneColumn,
+// (canyonColumn), caves: caveColumn, spires: spireColumn, arches: archColumn, dunes: duneColumn,
 // crater: craterColumn, shelves: shelfColumn. The weights add up to 1. Shared with gpuTerrain.js.
-export const REGIONS = { WARM_MIN: 2000, WARM_MAX: 5000, SPIRES_MIN: -500, ARCHES_MIN: -3000, DUNES_MIN: -5500, FADE: 380, WANDER: 1500, CRATER_REACH: 1700 };
+export const REGIONS = { WARM_MIN: 2900, WARM_MAX: 5000, CAVES_MIN: 1350, SPIRES_MIN: -500, ARCHES_MIN: -3000, DUNES_MIN: -5500, FADE: 380, WANDER: 1500, CRATER_REACH: 1700 };
 
 export function regionTint(x, z) {
-  const { WARM_MIN, WARM_MAX, SPIRES_MIN, ARCHES_MIN, DUNES_MIN, FADE, WANDER } = REGIONS;
+  const { WARM_MIN, WARM_MAX, CAVES_MIN, SPIRES_MIN, ARCHES_MIN, DUNES_MIN, FADE, WANDER } = REGIONS;
   const zw = z + fbm2(x * 0.0011 + 21.3, z * 0.0011 - 6.1, 3) * WANDER;
   // The crater is round, so near the Sanctum the wandering border gives way to it
   const crater = 1 - smoothstep(REGIONS.CRATER_REACH, REGIONS.CRATER_REACH + 400, Math.hypot(x - SANCTUM_X, z - SANCTUM_Z));
   const pastDunes = smoothstep(DUNES_MIN - FADE, DUNES_MIN + FADE, zw) * (1 - crater);
   return {
     shelves: smoothstep(WARM_MAX - FADE, WARM_MAX + FADE, zw),
-    spires: smoothstep(SPIRES_MIN - FADE, SPIRES_MIN + FADE, zw) * (1 - smoothstep(WARM_MIN - FADE, WARM_MIN + FADE, zw)),
+    spires: smoothstep(SPIRES_MIN - FADE, SPIRES_MIN + FADE, zw) * (1 - smoothstep(CAVES_MIN - FADE, CAVES_MIN + FADE, zw)),
+    caves: smoothstep(CAVES_MIN - FADE, CAVES_MIN + FADE, zw) * (1 - smoothstep(WARM_MIN - FADE, WARM_MIN + FADE, zw)),
     warm: smoothstep(WARM_MIN - FADE, WARM_MIN + FADE, zw) * (1 - smoothstep(WARM_MAX - FADE, WARM_MAX + FADE, zw)),
     arches: smoothstep(ARCHES_MIN - FADE, ARCHES_MIN + FADE, zw) * (1 - smoothstep(SPIRES_MIN - FADE, SPIRES_MIN + FADE, zw)),
     dunes: pastDunes * (1 - smoothstep(ARCHES_MIN - FADE, ARCHES_MIN + FADE, zw)),
@@ -241,6 +252,225 @@ function canyonDensity(x, y, z, c, strataPhase) {
     y - (c.base - 30 - Math.max(0, c.rift - 20) * 0.6)
   );
   d = Math.max(d, deck * 0.07, riftDeck * 0.07);
+  return Math.max(-1.8, Math.min(2.5, d));
+}
+
+// The caves: a plateau of limestone with a labyrinth inside. Two mazes of tunnels lie one above the other; where the
+// upper one dips to the level of the lower they join. In each maze every cell opens towards the Arbiter or to +x, so
+// one can always get through, and no part is cut off. Sinkholes let light in and the player down; towers stand in open
+// courts, and one great hall lies on the route. Mirrored by caveColumn/caveDensity in gpuTerrain.js.
+export const CAVES = {
+  CELL: 100, WARP: 30,
+  CAVERNS: 0.6, SINKS: 0.15, // Share of the cells with a cavern, and with one that is open to the sky
+  CAVERN: 52,             // Radius of the largest; the smallest have about half
+  FLOOR: -82, STOREY: 50, // The upper maze lies this much higher, except where it dips
+  TOP: 66,
+  HALF: 9, HEIGHT: 17,    // Of a tunnel
+  NARROWEST: 0.72,        // Share of HALF; any less and rough walls close the tunnel
+  BORDER: 0.47,           // Cave weight where a tunnel runs along the canyons and joins those that end there
+  TALL_MIN: 0.16, TALL_MAX: 0.56, // Which cells of the lower maze (every other one) have a tall cavern through both storeys
+  TALL: 46, GALLERY: 11,  // Its radius, and how much wider it is on the upper storey
+  SPIRAL: 27,             // Radius of the ramp inside it, around a column
+  SINK: 13,               // Radius of a sinkhole
+  GROOVE_DEPTH: 13, GROOVE_HALF: 6, // Clefts in the plateau, the only cover up there
+  PINNACLE: 25,           // Below CLIMB_RANGE
+  EDGE_STEP: 21, EDGE_LEDGE: 0.036, // Metres, and share of the blend to the spires (about 15m)
+  HALL_X: 150, HALL_Z: 2200, HALL_RADIUS: 88, HALL_HEIGHT: 112, HALL_OCULUS: 20, HALL_DOME: 34,
+  HALL_PILLAR: 10.5, HALL_RING: 54,
+  TOWERS: [[1126, 2164], [-650, 2250], [-1649, 1591]], // Open courts for t10, t11 and t12 (towers.js)
+  COURT: 56, COURT_LEDGE: 9, COURT_STEP: 22, // Its walls step back, so that they can be climbed
+};
+export const HALL_PILLARS = [30, 90, 150, 210, 270, 330].map((degrees) => [
+  CAVES.HALL_RING * Math.cos(degrees * Math.PI / 180), CAVES.HALL_RING * Math.sin(degrees * Math.PI / 180),
+]);
+
+const grooveNoise = (x, z) => fbm2(x * 0.0072 + 13.8, z * 0.0072 - 41.6, 2);
+
+const mazeCentre = (i, j, seed) => [
+  (i + 0.5 + (hash2(i + seed, j) - 0.5) * 0.44) * CAVES.CELL, (j + 0.5 + (hash2(i, j + seed) - 0.5) * 0.44) * CAVES.CELL,
+];
+
+// The mazes are straight, the land is warped
+const caveWarpX = (x, z) => fbm2(x * 0.0065 + 3.3, z * 0.0065 - 8.1, 2) * CAVES.WARP * 2;
+const caveWarpZ = (x, z) => fbm2(x * 0.0065 - 17.9, z * 0.0065 + 25.4, 2) * CAVES.WARP * 2;
+
+// Where the point mx, mz of the straight mazes lies in the land
+function unwarp(mx, mz) {
+  let x = mx, z = mz;
+  for (let k = 0; k < 8; k++) [x, z] = [mx - caveWarpX(x, z), mz - caveWarpZ(x, z)];
+  return [x, z];
+}
+
+// The tall cavern in a cell of the lower maze, or null. turn: where its ramp ends and the bridge starts, 0..1
+export function tallCavernAt(i, j) {
+  const kind = hash2(i, j + 5101 + 311);
+  if (kind < CAVES.TALL_MIN || kind > CAVES.TALL_MAX || (i + j) % 2 !== 0) return null;
+  const [x, z] = unwarp(...mazeCentre(i, j, 5101));
+  if (Math.hypot(x - CAVES.HALL_X, z - CAVES.HALL_Z) < 155) return null;
+  for (const [tx, tz] of CAVES.TOWERS) if (Math.hypot(x - tx, z - tz) < 135) return null;
+  return regionTint(x, z).caves > 0.8 ? { x, z, turn: hash2(i + 7411, j) } : null;
+}
+
+// The nearest one: distance to its middle and how far around it, 0..1 from the bridge
+function tallNear(x, z, wx, wz) {
+  const ci = Math.floor(wx / CAVES.CELL), cj = Math.floor(wz / CAVES.CELL);
+  let dist = 500, around = 0;
+  for (let j = cj - 1; j <= cj + 1; j++) {
+    for (let i = ci - 1; i <= ci + 1; i++) {
+      const tall = tallCavernAt(i, j);
+      if (!tall) continue;
+      const d = Math.hypot(x - tall.x, z - tall.z);
+      if (d >= dist) continue;
+      dist = d;
+      const a = Math.atan2(z - tall.z, x - tall.x) / (Math.PI * 2) - tall.turn + 2;
+      around = a - Math.floor(a);
+    }
+  }
+  return { dist, around };
+}
+
+// The cavern in a cell of the lower or upper maze, or null: its centre as a function of an offset within it, and its radius
+export function cavernAt(i, j, upper) {
+  const seed = upper ? 5903 : 5101, shift = upper ? CAVES.CELL / 2 : 0;
+  const kind = hash2(i, j + seed + 311);
+  if (kind > CAVES.CAVERNS) return null;
+  const [cx, cz] = mazeCentre(i, j, seed);
+  const place = (dx, dz) => unwarp(cx + dx - shift, cz + dz - shift);
+  return { place, radius: CAVES.CAVERN - 65 * Math.abs(kind - 0.3) };
+}
+
+// One storey of the maze: distance to the nearest tunnel, distance to the nearest room and its radius (0: none),
+// distance to the nearest sinkhole. seed moves the cells' random numbers.
+function maze(x, z, seed) {
+  const cx = Math.floor(x / CAVES.CELL), cz = Math.floor(z / CAVES.CELL);
+  const centre = (i, j) => mazeCentre(i, j, seed);
+  const way = (i, j) => hash2(i + seed + 311, j); // Below 0.62 a tunnel leads to -z, above 0.38 to +x
+  let line = 500, room = 500, radius = 0, sink = 500;
+  const tunnel = ([ax, az], [bx, bz]) => {
+    const dx = bx - ax, dz = bz - az;
+    const t = Math.max(0, Math.min(1, ((x - ax) * dx + (z - az) * dz) / (dx * dx + dz * dz)));
+    line = Math.min(line, Math.hypot(x - ax - dx * t, z - az - dz * t));
+  };
+  for (let j = cz - 1; j <= cz + 1; j++) {
+    for (let i = cx - 1; i <= cx + 1; i++) {
+      const at = centre(i, j);
+      const out = way(i, j);
+      // A cell that would be a dead end (one tunnel out, none in) opens both ways, which makes a loop
+      const both = way(i, j + 1) >= 0.62 && way(i - 1, j) <= 0.38;
+      if (out < 0.62 || both) tunnel(at, centre(i, j - 1));
+      if (out > 0.38 || both) tunnel(at, centre(i + 1, j));
+      const kind = hash2(i, j + seed + 311);
+      if (kind > CAVES.CAVERNS) continue;
+      const dist = Math.hypot(x - at[0], z - at[1]);
+      const size = CAVES.CAVERN - 65 * Math.abs(kind - 0.3);
+      if (dist - size < room - radius) { room = dist; radius = size; }
+      if (kind < CAVES.SINKS) sink = Math.min(sink, dist);
+    }
+  }
+  return { line, room, radius, sink };
+}
+
+function caveColumn(x, z, weight, warm) {
+  const wx = x + caveWarpX(x, z), wz = z + caveWarpZ(x, z);
+  const hall = Math.hypot(x - CAVES.HALL_X, z - CAVES.HALL_Z);
+  let court = 500;
+  for (const [tx, tz] of CAVES.TOWERS) court = Math.min(court, Math.hypot(x - tx, z - tz));
+  const floor = CAVES.FLOOR + fbm2(x * 0.0026 + 51.3, z * 0.0026 - 12.7, 2) * 26;
+  const dome = 1 - smoothstep(60, 210, hall);
+  // Patches of blunt pinnacles stand on the plateau
+  const forest = smoothstep(0.48, 0.62, noise2D(x * 0.0043 + 31.7, z * 0.0043 - 6.4)) * smoothstep(0.5, 0.64, noise2D(x * 0.027 - 11.2, z * 0.027 + 3.9))
+    * smoothstep(80, 125, court) * (1 - dome);
+  const n = grooveNoise(x, z);
+  const slope = Math.hypot(grooveNoise(x + 8, z) - n, grooveNoise(x, z + 8) - n) / 8;
+  const low = maze(wx, wz, 5101);
+  low.sink += 40 * (1 - smoothstep(0.55, 0.7, weight));
+  const high = maze(wx + CAVES.CELL / 2, wz + CAVES.CELL / 2, 5903);
+  // The mazes would eat the columns and the mound of the great hall
+  const nearHall = 60 * (1 - smoothstep(60, 110, hall)), inHall = 60 * (1 - smoothstep(30, 60, hall));
+  low.sink += nearHall;
+  for (const m of [low, high]) {
+    m.room += nearHall;
+    m.line += inHall;
+  }
+  if (warm > 0.001) {
+    const border = Math.abs(weight - CAVES.BORDER) * REGIONS.FADE * 1.33; // About metres
+    low.line = Math.min(low.line, border);
+    high.line = Math.min(high.line, border);
+  }
+  return {
+    floor, upper: floor + CAVES.STOREY * smoothstep(-0.22, 0.12, fbm2(x * 0.0031 - 29.4, z * 0.0031 + 7.7, 2)),
+    top: CAVES.TOP + fbm2(x * 0.0038 + 8.2, z * 0.0038 + 61.9, 3) * 26 + CAVES.HALL_DOME * dome + CAVES.PINNACLE * forest,
+    wide: Math.max(CAVES.NARROWEST, 0.85 + 0.5 * noise2D(x * 0.011 - 4.4, z * 0.011 + 19.2)),
+    low, high, tall: tallNear(x, z, wx, wz),
+    groove: Math.min(500, Math.abs(n) / Math.max(0.0008, slope)) + dome * 60,
+    hall, court, bedrock: floor - 12,
+  };
+}
+
+// How far inside the open space of one storey, in metres (negative in rock)
+function storeyDepth(y, floor, m, wide, rough) {
+  const up = y - floor;
+  if (up > 60 || up < -10) return -20;
+  const h = Math.max(0, up);
+  const half = CAVES.HALF * wide;
+  let open = (1 - Math.hypot(m.line / half, h / CAVES.HEIGHT)) * half;
+  if (m.radius > 0) {
+    open = Math.max(open, (1 - Math.hypot(m.room / m.radius, h / (m.radius * 0.6 + 8))) * m.radius);
+    // Big rooms are held up by a column, thinnest in the middle
+    if (m.radius > 26) {
+      const middle = h / 12 - 1;
+      open = Math.min(open, m.room - 7.5 - 4 * middle * middle);
+    }
+  }
+  return Math.min(open + rough * 0.5, up - rough * 0.2);
+}
+
+// A tall cavern: a gallery runs around it at the height of the upper storey, and a ramp winds up around the column in the
+// middle to a bridge that leads there. Where the storeys meet there is only the column.
+function tallDepth(open, up, storey, dist, around, rough) {
+  const h = Math.max(0, up);
+  const rim = CAVES.TALL + CAVES.GALLERY * smoothstep(storey - 2, storey, h);
+  open = Math.max(open, Math.min((1 - Math.hypot(dist / rim, Math.max(0, h - storey - 10) / 32)) * rim + rough * 0.4, up - rough * 0.1));
+  let rock = 11 + 6 * smoothstep(storey + 14, storey + 40, h) - dist;
+  if (storey > 12) {
+    rock = Math.max(rock, Math.min(CAVES.SPIRAL - dist, storey * Math.min(1, around * 1.15) - h));
+    const angle = around * Math.PI * 2, along = dist * Math.cos(angle), across = Math.abs(dist * Math.sin(angle));
+    if (along > 0) rock = Math.max(rock, Math.min(6.5 - across, storey - h, h - storey + 9, CAVES.TALL + 6 - along));
+  }
+  return Math.min(open, -rock);
+}
+
+// The rock without its tunnels; caveOpen is how far inside open space the point lies. Tunnels are cut after the regions
+// are mixed: mixed in, they would be blocked near the borders, and what is behind would be a trap.
+let caveOpen = 0;
+function caveDensity(x, y, z, c, weight, spires) {
+  const rough = noise3D(x * 0.034, y * 0.03, z * 0.034, SEED + 2503) * 7 + noise3D(x * 0.08, y * 0.08, z * 0.08, SEED + 2609) * 2.4;
+  let d = (c.top + rough * 0.4 - y) * 0.07;
+  d = Math.min(d, Math.max((c.groove + rough * 0.4 - CAVES.GROOVE_HALF) * 0.06, (c.top - CAVES.GROOVE_DEPTH - y) * 0.07));
+
+  let open = Math.max(storeyDepth(y, c.floor, c.low, c.wide, rough), storeyDepth(y, c.upper, c.high, c.wide, rough));
+  const up = y - c.floor;
+  if (c.tall.dist < CAVES.TALL + CAVES.GALLERY + 25) open = tallDepth(open, up, c.upper - c.floor, c.tall.dist, c.tall.around, rough);
+  const tier = Math.floor(up / CAVES.COURT_STEP);
+  // Sinkholes open up towards the plateau
+  open = Math.max(open, Math.min(CAVES.SINK + Math.max(0, y - c.top + 26) * 0.45 + rough * 0.5 - c.low.sink, up));
+  open = Math.max(open, Math.min(CAVES.COURT + CAVES.COURT_LEDGE * (tier + smoothstep(0.85, 1, up / CAVES.COURT_STEP - tier)) + rough * 0.5 - c.court, up - rough * 0.1));
+  if (c.hall < CAVES.HALL_RADIUS + 20) {
+    const h = Math.max(0, up);
+    let inside = (1 - Math.hypot(c.hall / CAVES.HALL_RADIUS, h / CAVES.HALL_HEIGHT)) * CAVES.HALL_RADIUS + rough * 0.6;
+    const across = h / 38 - 1;
+    for (const [px, pz] of HALL_PILLARS) {
+      inside = Math.min(inside, Math.hypot(x - CAVES.HALL_X - px, z - CAVES.HALL_Z - pz) - CAVES.HALL_PILLAR - 5 * Math.min(1, across * across) - rough * 0.3);
+    }
+    inside = Math.max(inside, CAVES.HALL_OCULUS + rough * 0.5 - c.hall);
+    open = Math.max(open, Math.min(inside, up - 10 * (1 - smoothstep(8, 34, c.hall)) - rough * 0.1));
+  }
+  // Towards the spires the plateau comes down in steps, or its cliffs would close off corners without a way out
+  if (spires > 0.001) {
+    const q = Math.max(0, up) / CAVES.EDGE_STEP, level = Math.floor(q);
+    d = Math.min(d, (weight - 0.45 - CAVES.EDGE_LEDGE * (level + smoothstep(0.85, 1, q - level))) * 30 + rough * 0.06);
+  }
+  caveOpen = open - 60 * (1 - smoothstep(0.3, 0.42, weight));
   return Math.max(-1.8, Math.min(2.5, d));
 }
 
@@ -558,9 +788,9 @@ export const SHELVES = {
   UNDERCUT: 12, RAMP: 34,
   VALLEY_Z: 7080, VALLEY_DEPTH: 60,
   STACK_CELL: 230, STACK_LAYER: 15,
-  SLAB_X: -30, SLAB_Z: 7075, SLAB_Y: 184, SLAB_LEAN: 0.42, SLAB_LONG: 195, SLAB_WIDE: 46, SLAB_THICK: 15,
-  SLAB_PROP_X: -135,
-  TERRACE_X: 150, TERRACE_Z: 6830, TERRACE_HEIGHT: 812.5, // Levelled ground for t0
+  SLAB_X: -150, SLAB_Z: 7075, SLAB_Y: 184, SLAB_LEAN: 0.42, SLAB_LONG: 195, SLAB_WIDE: 46, SLAB_THICK: 15,
+  SLAB_PROP_X: -255,
+  TERRACE_X: 150, TERRACE_Z: 6830, TERRACE_HEIGHT: 1432.5, // Levelled ground for t0
   TOWERS: [[150, 6830], [-486, 6097], [610, 5971]], // Free of stacks for t0, t1 and t2 (towers.js)
 };
 
@@ -664,6 +894,12 @@ export function sampleColumnContext(x, z) {
     const riftNear = 1 - smoothstep(180, 420, canyon.rift);
     bedrock += (canyon.floor + (Math.min(canyon.floor, canyon.riftFloor) - canyon.floor) * riftNear - 12) * weights.warm;
   }
+  let cave = null;
+  if (weights.caves > 0.001) {
+    cave = caveColumn(x, z, weights.caves, weights.warm);
+    top = Math.max(top, cave.top + 4);
+    bedrock += cave.bedrock * weights.caves;
+  }
   let spire = null;
   if (weights.spires > 0.001) {
     spire = spireColumn(x, z);
@@ -688,7 +924,8 @@ export function sampleColumnContext(x, z) {
     top = Math.max(top, crater.top);
     bedrock += crater.bedrock * weights.crater;
   }
-  return { macroY, inSanctum: false, weights, shelf, canyon, strataPhase, spire, arch, dune, crater, top, karstFloor: Math.max(-155, bedrock) };
+  if (weights.caves > 0.3) bedrock = Math.min(bedrock, cave.bedrock); // Tunnels run on into the canyon rock
+  return { macroY, inSanctum: false, weights, shelf, canyon, strataPhase, cave, spire, arch, dune, crater, top, karstFloor: Math.max(-155, bedrock) };
 }
 
 export function sampleWorldDensityWithColumn(x, y, z, col) {
@@ -697,7 +934,7 @@ export function sampleWorldDensityWithColumn(x, y, z, col) {
   if (localY <= col.karstFloor - TERRAIN_CFG.FLOOR_CUTOFF) return 2.5;
   if (localY >= col.top + TERRAIN_CFG.CEIL_CUTOFF) return -1.8;
 
-  const { weights, shelf, canyon, spire, arch, dune, crater } = col;
+  const { weights, shelf, canyon, cave, spire, arch, dune, crater } = col;
   let d = 0;
   if (shelf) d += shelfDensity(x, localY, z, shelf) * weights.shelves;
   if (canyon) d += canyonDensity(x, localY, z, canyon, col.strataPhase) * weights.warm;
@@ -705,6 +942,10 @@ export function sampleWorldDensityWithColumn(x, y, z, col) {
   if (arch) d += archDensity(x, localY, z, arch) * weights.arches;
   if (dune) d += duneDensity(x, localY, z, dune) * weights.dunes;
   if (crater) d += craterDensity(x, localY, z, crater) * weights.crater;
+  if (cave) {
+    d += caveDensity(x, localY, z, cave, weights.caves, weights.spires) * weights.caves;
+    d = Math.min(d, Math.max(-1.8, -caveOpen * 0.065));
+  }
   return Math.max(d, (col.karstFloor - localY) * 0.32);
 }
 
@@ -768,7 +1009,7 @@ export function estimateApproxSurfaceY(x, z) {
   if (rSanctum < 220) return macroY + 10;
 
   const {
-    shelves: shelfWeight, warm: canyonWeight, spires: spireWeight, arches: archWeight, dunes: duneWeight, crater: craterWeight,
+    shelves: shelfWeight, warm: canyonWeight, caves: caveWeight, spires: spireWeight, arches: archWeight, dunes: duneWeight, crater: craterWeight,
   } = regionTint(x, z);
   let approxLocalY = 0;
   if (shelfWeight > 0.001) {
@@ -791,6 +1032,10 @@ export function estimateApproxSurfaceY(x, z) {
     const c = archColumn(x, z);
     const open = c.height > 12 && c.sill < c.floor && Math.abs(c.across) < 0.8 && c.hall < 0;
     approxLocalY += ((c.hall > 0 ? c.roof + 56 : c.dist < c.half && !open ? c.top : c.floor)) * archWeight;
+  }
+  if (caveWeight > 0.001) {
+    const c = caveColumn(x, z, caveWeight, 0);
+    approxLocalY += (c.court < CAVES.COURT ? c.floor : c.top) * caveWeight;
   }
   if (spireWeight > 0.001) {
     const c = spireColumn(x, z);

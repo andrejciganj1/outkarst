@@ -6,6 +6,7 @@ import { DreadAudio } from './audio.js';
 import { ShadowMinimap } from './minimap.js';
 import { ManaField, MANA_FOR_CLIMBING, MANA_FOR_FULL, MANA_FOR_HOOK, MANA_SITES, pointerPlace } from './mana.js';
 import { LaserTowerManager } from './towers.js';
+import { nearTrail } from './crystals.js';
 import { createSky } from './sky.js';
 import { ResolutionControl } from './quality.js';
 
@@ -87,6 +88,7 @@ const manaPointer = document.getElementById('mana-pointer');
 const manaArrow = document.getElementById('mana-arrow');
 const manaDistance = document.getElementById('mana-distance');
 const vignette = document.getElementById('vignette');
+const hurtOverlay = document.getElementById('hurt');
 const beamFlash = document.getElementById('beam-flash');
 const caughtStats = document.getElementById('caught-stats');
 const victoryStats = document.getElementById('victory-stats');
@@ -106,8 +108,10 @@ let gameState = 'TITLE';
 let runTime = 0;
 let lastAutoSavePos = new THREE.Vector3(0, 0, 9999);
 let saveToastTimer = null;
+const hurt = { strength: 0, age: 0 }; // The last hard landing
+let trailShown = false; // The hint about the trails in the caves, once per visit
 
-const SAVE_KEY = 'outkarst_save_v5';
+const SAVE_KEY = 'outkarst_save_v6';
 
 // Optional debug spawn via URL params:
 //   ?x=120&z=3870&yaw=0&pitch=-8
@@ -181,13 +185,13 @@ function updateControlsHint() {
   ].filter(Boolean).join(' · ');
 }
 
-function showSaveToast(message) {
+function showSaveToast(message, duration = 2200) {
   saveToast.textContent = message;
   saveToast.classList.remove('hidden');
   if (saveToastTimer) clearTimeout(saveToastTimer);
   saveToastTimer = setTimeout(() => {
     saveToast.classList.add('hidden');
-  }, 2200);
+  }, duration);
 }
 
 function readSaveData() {
@@ -210,7 +214,7 @@ function refreshSaveButtons() {
     btnContinueTitle.classList.remove('hidden');
     btnStart.classList.remove('primary-btn');
     btnStart.classList.add('secondary-btn');
-    btnStart.textContent = 'NEW EXPEDITION';
+    btnStart.textContent = 'START OVER';
 
     btnLoadPause.textContent = `LOAD SAVE (${distStr})`;
     btnLoadPause.classList.remove('hidden');
@@ -264,6 +268,7 @@ function loadProgressAndPlay() {
   runTime = save.runTime ?? 0;
   lastAutoSavePos.copy(player.position);
   beamFlash.style.opacity = '0';
+  hurt.strength = 0;
   gameState = 'PLAYING';
   showOnlyOverlay(null);
   lockPointer();
@@ -289,6 +294,7 @@ function startOrResumeGame(isFreshReset = false) {
     runTime = 0;
     lastAutoSavePos.copy(player.position);
     beamFlash.style.opacity = '0';
+    hurt.strength = 0;
   }
   gameState = 'PLAYING';
   showOnlyOverlay(null);
@@ -629,6 +635,13 @@ function updateHUD() {
     vignette.style.boxShadow = 'none';
   }
 
+  // Red at once, fading over up to 4 seconds; after high falls the pain comes back in pulses
+  const lasts = 0.5 + 3.5 * hurt.strength;
+  const left = Math.max(0, 1 - hurt.age / lasts);
+  const pulse = 1 - 0.3 * hurt.strength * (0.5 - 0.5 * Math.cos(hurt.age * 7.5));
+  hurtOverlay.style.opacity = hurt.strength > 0 ? (Math.min(1, 0.12 + 0.9 * hurt.strength) * left * pulse).toFixed(3) : '0';
+  if (left === 0) hurt.strength = 0;
+
   beamFlash.style.opacity = watcher.lockProgress > 0.05 ? (watcher.lockProgress * 0.72).toFixed(2) : '0';
 }
 
@@ -655,9 +668,17 @@ function animate(frameTime = performance.now()) {
 
   if (gameState === 'PLAYING') {
     runTime += dt;
+    hurt.age += dt;
     player.update(dt, {
       onFootstep: (vol) => audio.playFootstep(vol),
       onPick: () => audio.playPick(),
+      onFall: (strength) => {
+        hurt.strength = strength;
+        hurt.age = 0;
+        hurtOverlay.style.setProperty('--reach', strength.toFixed(2));
+        hurtOverlay.style.setProperty('--dark', (strength * 0.9).toFixed(2));
+        audio.playFall(strength);
+      },
       onGrappleRelease: () => audio.playGrappleRelease(),
     });
     watcher.update(dt, elapsed, player, {
@@ -675,6 +696,10 @@ function animate(frameTime = performance.now()) {
     if (player.wallRefused) {
       player.wallRefused = false;
       if (saveToast.classList.contains('hidden')) showSaveToast(`CLIMBING NEEDS ${MANA_FOR_CLIMBING} MANA · YOU HAVE ${mana.count}`);
+    }
+    if (!trailShown && saveToast.classList.contains('hidden') && nearTrail(player.position, 14)) {
+      trailShown = true;
+      showSaveToast('GOLDEN SHARDS LEAN TOWARDS THE WAY OUT', 5000);
     }
     updateReturn(dt);
     mana.update(dt, elapsed, (count) => {

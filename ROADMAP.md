@@ -8,10 +8,10 @@ The terrain is the game's main attribute, so work here comes before the other se
 
 From the December 2026 review (12 places seen at eye level and from 170m up; 24 squares of 660m modelled for reachability). Its colour, close-up detail and cave light findings are done.
 
-1. **Regions have their own shapes: done** on branch `world-15km` (shelves, canyons, spires, arches, dunes, crater), each with a landmark. The old recipe of stacked slabs is gone.
+1. **Regions have their own shapes: done** (shelves, canyons, caves, spires, arches, dunes, crater), each with a landmark. The old recipe of stacked slabs is gone.
 2. **15 km world: in progress** on the same branch, see `docs/WORLD-15KM.md`. All terrain is built; still open are the last pits, a playtest from start to Sanctum, and the review.
 
-3. **Mana needs a playtest.** The last run to the Sanctum was measured with a full stamina bar, so it is harder with fewer than 12 mana. Not measured yet: how much. On foot (before 2 mana) about 4% of the reachable ground in the shelves has no way out; holding `B` is the exit.
+3. **Mana needs a playtest.** The last run to the Sanctum was measured with a full stamina bar, so it is harder with fewer than 14 mana. Not measured yet: how much. On foot (before 2 mana) about 4% of the reachable ground in the shelves has no way out; holding `B` is the exit.
 
 ### Climbing and pits
 
@@ -36,6 +36,10 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 - The 5m steps on some slopes still show as rows of small self-shadows from high up (x=3761, z=-2000). Shading hides the rest; the steps themselves are in the density field.
 - Ring rebuilds are spread over several frames. Their cost was only measured on a busy machine; measure again on a quiet one, and on a slower GPU.
 - **Collision and drawn terrain can still differ for very large floating rocks.** Each side only sees a limited area when deciding what is anchored, so a rock over ~200m long may be judged differently. The survey finds none today. An exact fix would build collision from the GPU mesh itself.
+
+## Done, waiting for a full playtest
+
+- Caves between the canyons and the spires, land that rises away from the Arbiter, and a reach that grows with height. About 14% of the canyon ground is now exposed, none of the caves. No pits in the caves (`npm run pits`); the 26 known ones elsewhere are unchanged.
 
 ## Done on branch `arbiter-and-scale`, waiting for a playtest
 

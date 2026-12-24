@@ -7,11 +7,14 @@ import {
   length,
   smoothstep,
   mix,
+  normalFlat,
 } from 'three/tsl';
 import { GPUClipmapTerrain } from './gpuTerrain.js';
 import { createTerrainMaterial } from './terrainMaterial.js';
 import { addHaze } from './haze.js';
+import { caveCrystals, createTrailMarkers, crystalColor } from './crystals.js';
 import { CollisionCache } from './collision.js';
+import { SpeedSurges } from './surge.js';
 import {
   WORLD_HALF_X,
   SPAWN_X,
@@ -19,6 +22,7 @@ import {
   SANCTUM_X,
   SANCTUM_Z,
   SANCTUM_WIN_RADIUS,
+  bowlRise,
   getMacroElevation,
   sampleColumnContext,
   sampleWorldDensityWithColumn,
@@ -56,6 +60,7 @@ const _cSand = new THREE.Color(0xa39a8c);
 const _cAsh = new THREE.Color(0x262832);
 // Like bone and gold in shadeColor (gpuTerrain.js)
 const _cBone = new THREE.Color().setRGB(0.32, 0.25, 0.16);
+const _cLime = new THREE.Color().setRGB(0.15, 0.19, 0.17);
 const _cGold = new THREE.Color().setRGB(0.29, 0.14, 0.07);
 
 // =========================================================
@@ -68,7 +73,8 @@ export function buildVolumetricWorld(scene, renderer) {
   const uPlayerPos = uniform(new THREE.Vector3(SPAWN_POS.x, 0, SPAWN_POS.z));
 
   const terrainMat = createTerrainMaterial();
-  const gpuTerrain = new GPUClipmapTerrain(renderer, scene, terrainMat);
+  const inCaves = caveCrystals();
+  const gpuTerrain = new GPUClipmapTerrain(renderer, scene, terrainMat, inCaves);
 
   // 2. Far-Range Continental Horizon Mesh (beyond ~7.8 km) using pure TSL NodeMaterial
   {
@@ -86,11 +92,11 @@ export function buildVolumetricWorld(scene, renderer) {
       baseYs[i] = macroY - 175;
       pos.setY(i, approxY);
 
-      const yNorm = Math.max(0, Math.min(1, approxY / 1020));
+      const yNorm = Math.max(0, Math.min(1, (approxY - bowlRise(x, z)) / 1020));
       const relief = Math.max(0, Math.min(1, (approxY - macroY) / 160));
       cTmp.lerpColors(_cDeep, _cFloor, Math.min(1, yNorm * 0.72 + relief * 0.35));
-      const { warm, spires, arches, crater, dunes } = regionTint(x, z);
-      cTmp.lerp(_cWarm, 0.45 * warm).lerp(_cAsh, 0.50 * crater).lerp(_cSand, 0.7 * dunes)
+      const { warm, caves, spires, arches, crater, dunes } = regionTint(x, z);
+      cTmp.lerp(_cWarm, 0.45 * warm).lerp(_cLime, 0.8 * caves).lerp(_cAsh, 0.50 * crater).lerp(_cSand, 0.7 * dunes)
         .lerp(_cBone, 0.8 * spires).lerp(_cGold, 0.8 * arches);
       cols[i * 3] = cTmp.r;
       cols[i * 3 + 1] = cTmp.g;
@@ -125,25 +131,41 @@ export function buildVolumetricWorld(scene, renderer) {
   const collision = new CollisionCache();
   const extraSolidGroups = [];
 
-  // 4. Fluorescent Green Subterranean Crystals (1 InstancedMesh = 255 shards!) + 3 Pooled Green PointLights
+  // 4. Glowing crystals (1 InstancedMesh). Those in the caves light the terrain by themselves (crystals.js), the
+  // others with 3 pooled PointLights.
   const crystalLightAnchors = [];
-  const greenCrystalMat = new THREE.MeshStandardMaterial({
+  const greenCrystalMat = new THREE.MeshStandardNodeMaterial({
     color: 0x06180c, // Dark: its own light stands right next to it and would bleach it
-    emissive: 0x17b04c,
-    emissiveIntensity: 0.5,
     roughness: 0.18,
     flatShading: true,
   });
+  greenCrystalMat.emissiveNode = crystalColor().mul(normalFlat.dot(vec3(0.5, 0.35, 0.75)).mul(0.5).add(0.5).pow(2).mul(0.5).add(0.06)); // Facets differ
   const sharedCrystalGeo = new THREE.ConeGeometry(0.95, 4.2, 5);
-  const CRYSTAL_CLUSTERS = 85;
+  const OUTSIDE = 85;
+  const CRYSTAL_CLUSTERS = OUTSIDE + inCaves.length;
   const crystalInstMesh = new THREE.InstancedMesh(sharedCrystalGeo, greenCrystalMat, CRYSTAL_CLUSTERS * 3);
   crystalInstMesh.frustumCulled = false;
   const _instDummy = new THREE.Object3D();
 
-  for (let i = 0; i < CRYSTAL_CLUSTERS; i++) {
+  const plantCrystal = (i, x, y, z, size = 1) => {
+    for (let k = 0; k < 3; k++) {
+      // ConeGeometry height=4.2 (half=2.1) -> center at y + 0.6 embeds base ~1.5m cleanly into rock!
+      _instDummy.position.set(x + (k - 1) * 0.85 * size, y + 0.6 * size, z + (k === 1 ? 0.45 : -0.25) * size);
+      _instDummy.rotation.set((k - 1) * 0.26, k * 1.1, (1 - k) * 0.22);
+      _instDummy.scale.setScalar(size);
+      _instDummy.updateMatrix();
+      crystalInstMesh.setMatrixAt(i * 3 + k, _instDummy.matrix);
+    }
+  };
+  inCaves.forEach((c, i) => plantCrystal(OUTSIDE + i, c.x, c.y, c.z, c.size));
+  for (let i = 0; i < OUTSIDE; i++) {
     const cx = (rng() - 0.5) * 4600;
-    const cz = -6800 + (i / (CRYSTAL_CLUSTERS - 1)) * 14100;
+    const cz = -6800 + (i / (OUTSIDE - 1)) * 14100;
     const col = sampleColumnContext(cx, cz);
+    if (col.weights.caves > 0.4) { // Has its own; the light of these would shine through the roof
+      plantCrystal(i, cx, -1e4, cz);
+      continue;
+    }
     const macroY = col.macroY;
     let floorY = null;
     const lyStart = col.karstFloor + 2;
@@ -169,18 +191,12 @@ export function buildVolumetricWorld(scene, renderer) {
     if (floorY === null) {
       floorY = findTopSurfaceY(cx, cz);
     }
-    for (let k = 0; k < 3; k++) {
-      // ConeGeometry height=4.2 (half=2.1) -> center at floorY + 0.6 embeds base ~1.5m cleanly into rock!
-      _instDummy.position.set(cx + (k - 1) * 0.85, floorY + 0.6, cz + (k === 1 ? 0.45 : -0.25));
-      _instDummy.rotation.set((k - 1) * 0.26, k * 1.1, (1 - k) * 0.22);
-      _instDummy.scale.set(1, 1, 1);
-      _instDummy.updateMatrix();
-      crystalInstMesh.setMatrixAt(i * 3 + k, _instDummy.matrix);
-    }
+    plantCrystal(i, cx, floorY, cz);
     crystalLightAnchors.push({ x: cx, y: floorY + 2.6, z: cz });
   }
   crystalInstMesh.instanceMatrix.needsUpdate = true;
   scene.add(crystalInstMesh);
+  scene.add(createTrailMarkers());
 
   const pooledCrystalLights = [];
   for (let i = 0; i < 3; i++) {
@@ -193,31 +209,14 @@ export function buildVolumetricWorld(scene, renderer) {
   // 5. Instanced Speed Surge Buffs (beyond the Arbiter's reach)
   const speedBuffs = [];
 
-  const speedBuffMat = new THREE.MeshStandardMaterial({
-    color: 0xffe46b,
-    emissive: 0xffb82e,
-    emissiveIntensity: 2.2,
-    roughness: 0.15,
-    flatShading: true,
-  });
-  const sharedBuffGeo = new THREE.OctahedronGeometry(1.6, 0);
   const BUFF_COUNT = 90;
-  const buffInstMesh = new THREE.InstancedMesh(sharedBuffGeo, speedBuffMat, BUFF_COUNT);
-  buffInstMesh.frustumCulled = false;
-
   for (let i = 0; i < BUFF_COUNT; i++) {
     const bz = i === 0 ? SPAWN_Z - 50 : 200 + (i / (BUFF_COUNT - 1)) * 7100;
     const bx = i === 0 ? 14 : (rng() - 0.5) * 4200;
     const by = findTopSurfaceY(bx, bz);
-    _instDummy.position.set(bx, by + 2.2, bz);
-    _instDummy.rotation.set(0, 0, 0);
-    _instDummy.scale.set(1, 1, 1);
-    _instDummy.updateMatrix();
-    buffInstMesh.setMatrixAt(i, _instDummy.matrix);
-    speedBuffs.push({ index: i, x: bx, baseY: by + 2.2, z: bz, cooldown: 0, hiddenOnGpu: false, phase: rng() * Math.PI * 2 });
+    speedBuffs.push({ index: i, x: bx, baseY: by + 2.2, z: bz, cooldown: 0 });
   }
-  buffInstMesh.instanceMatrix.needsUpdate = true;
-  scene.add(buffInstMesh);
+  const surges = new SpeedSurges(scene, speedBuffs);
 
   // 6. THE SANCTUM: six pylons and an altar, right beneath the Arbiter
   const sanctumGroup = new THREE.Group();
@@ -329,6 +328,12 @@ export function buildVolumetricWorld(scene, renderer) {
         gpuTerrain.update(px, pz);
         collision.update(px, pz);
 
+        if (updateTick % 5 === 1) {
+          const near = (c) => Math.hypot(c.x - px, c.y - playerPos.y, c.z - pz);
+          const { nearestCrystals } = terrainMat.userData;
+          const closest = inCaves.filter((c) => Math.abs(c.x - px) < 200 && Math.abs(c.z - pz) < 200).sort((a, b) => near(a) - near(b));
+          nearestCrystals.forEach((v, i) => { if (closest[i]) v.set(closest[i].x, closest[i].y + 6, closest[i].z); else v.set(0, -1e4, 0); });
+        }
         if (updateTick % 5 === 0) {
           const maxD2 = 220 * 220;
           _bestCrystalD[0] = maxD2; _bestCrystalA[0] = null;
@@ -368,35 +373,7 @@ export function buildVolumetricWorld(scene, renderer) {
           if (pl.visible) pl.intensity = 135 + Math.sin(elapsed * 2.8 + i * 2.1) * 18;
         }
 
-        const buffMaxD2 = 1400 * 1400;
-        let buffsDirty = false;
-        for (let i = 0; i < speedBuffs.length; i++) {
-          const b = speedBuffs[i];
-          if (b.cooldown > 0) {
-            b.cooldown = Math.max(0, b.cooldown - dt);
-            if (!b.hiddenOnGpu) {
-              _instDummy.position.set(b.x, b.baseY, b.z);
-              _instDummy.scale.set(0, 0, 0);
-              _instDummy.updateMatrix();
-              buffInstMesh.setMatrixAt(b.index, _instDummy.matrix);
-              b.hiddenOnGpu = true;
-              buffsDirty = true;
-            }
-            continue;
-          }
-          const dx = px - b.x;
-          const dz = pz - b.z;
-          if (dx * dx + dz * dz < buffMaxD2 || b.hiddenOnGpu) {
-            b.hiddenOnGpu = false;
-            _instDummy.position.set(b.x, b.baseY + Math.sin(elapsed * 3.1 + b.phase) * 0.45, b.z);
-            _instDummy.rotation.set(0, elapsed * 2.2 + b.phase, 0);
-            _instDummy.scale.set(1, 1, 1);
-            _instDummy.updateMatrix();
-            buffInstMesh.setMatrixAt(b.index, _instDummy.matrix);
-            buffsDirty = true;
-          }
-        }
-        if (buffsDirty) buffInstMesh.instanceMatrix.needsUpdate = true;
+        surges.update(dt, elapsed);
       }
     },
   };

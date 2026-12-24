@@ -1,8 +1,9 @@
 import * as THREE from 'three/webgpu';
 import { burnAt, burnColor } from './burn.js';
+import { crystalColor } from './crystals.js';
 import { addHaze } from './haze.js';
 import { SANCTUM_X, SANCTUM_Z } from './terrainMath.js';
-import { attribute, cameraPosition, cameraViewMatrix, clamp, float, output, positionLocal, positionWorld, select, uniform, vec3, vec4, vertexColor, wgslFn } from 'three/tsl';
+import { attribute, cameraPosition, cameraViewMatrix, clamp, float, output, positionLocal, positionWorld, select, uniform, varying, vec3, vec4, vertexColor, wgslFn } from 'three/tsl';
 
 // Value noise with its analytic gradient: xyz = gradient, w = value in -1..1
 const noiseGrad = wgslFn(/* wgsl */ `
@@ -99,6 +100,34 @@ const unpackColor = wgslFn(/* wgsl */ `
   }
 `);
 
+// The reverse of packNormal in gpuTerrain.js
+const unpackNormal = wgslFn(/* wgsl */ `
+  fn unpackTerrainNormal(v: f32) -> vec3<f32> {
+    let u = u32(max(v, 1.0) - 1.0);
+    let o = vec2<f32>(f32(u / 2048u), f32(u % 2048u)) / 2047.0 * 2.0 - 1.0;
+    let y = 1.0 - abs(o.x) - abs(o.y);
+    let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), o >= vec2<f32>(0.0));
+    let xz = select((1.0 - abs(o.yx)) * s, o, y >= 0.0);
+    return normalize(vec3<f32>(xz.x, y, xz.y));
+  }
+`);
+
+// The light of the crystals is known per vertex only; this gives the rock its relief in it, as lit by the ones nearby
+const crystalRelief = wgslFn(/* wgsl */ `
+  fn crystalRelief(p: vec3<f32>, n: vec3<f32>, smoothN: vec3<f32>, a: vec3<f32>, b: vec3<f32>, c: vec3<f32>) -> f32 {
+    var sum = vec3<f32>(0.0);
+    var at = array<vec3<f32>, 3>(a, b, c);
+    for (var k = 0; k < 3; k = k + 1) {
+      let to = at[k] - p;
+      let d2 = dot(to, to) + 4.0;
+      sum += to / (d2 * d2);
+    }
+    let dir = sum / max(length(sum), 1e-12);
+    let near = 1.0 - smoothstep(70.0, 110.0, min(length(a - p), min(length(b - p), length(c - p))));
+    return mix(1.0, clamp((dot(n, dir) + 0.35) / max(dot(normalize(smoothN), dir) + 0.35, 0.3), 0.25, 2.0), near);
+  }
+`);
+
 // Shading normal in world space. The facets are softened with the smooth field normal, which hides the steps of the
 // 5m grid; where the two disagree (thin edges) the facet wins. Close to the camera the facet is left out: its
 // per-pixel differences drown in float32 rounding far from the origin and leave black specks. The relief is then
@@ -109,7 +138,7 @@ const shadingNormal = wgslFn(/* wgsl */ `
     var n = s;
     let far = smoothstep(8.0, 20.0, dist);
     if (far > 0.0) {
-      n = normalize(mix(s, mix(facet, s, 0.85 * smoothstep(0.1, 0.55, dot(facet, s))), far));
+      n = normalize(mix(s, mix(facet, s, 0.93 * smoothstep(-0.25, 0.3, dot(facet, s))), far));
     }
     return normalize(n - (slope - n * dot(slope, n)));
   }
@@ -119,17 +148,22 @@ const shadingNormal = wgslFn(/* wgsl */ `
 const CAVE_GLOW = vec3(0.0052, 0.0064, 0.0098);
 const CAVE_GLOW_DIR = vec3(0.48, -0.60, -0.64);
 
+const CRYSTAL_POWER = 3;
+
 const ARBITER_EYE = vec3(SANCTUM_X, 1920, SANCTUM_Z);
 
-// The vertex 'color' attribute holds a packed colour in x (negative for sand) and the smooth normal in yzw (see emitQuad in gpuTerrain.js).
+// The vertex 'color' attribute holds packed numbers: colour (negative for sand), smooth normal, daylight, crystal light
+// (see emitQuad in gpuTerrain.js).
 // All close-up detail is generated per pixel here.
 export function createTerrainMaterial() {
   const data = vertexColor();
   const dist = positionWorld.distance(cameraPosition).toVar('terrainDistance');
-  const detail = select(data.x.lessThan(0), sandDetail(positionWorld, dist), rockDetail(positionWorld, dist)).toVar('surfaceDetailValue');
+  const sand = varying(select(data.x.lessThan(0), 1, 0).toFloat(), 'terrainSand');
+  const detail = select(sand.greaterThan(0.5), sandDetail(positionWorld, dist), rockDetail(positionWorld, dist)).toVar('surfaceDetailValue');
   // Not normalWorld: it breaks on geometry without a normal attribute in three r170
   const facet = positionWorld.dFdx().cross(positionWorld.dFdy()).normalize();
-  const normal = shadingNormal(facet, data.yzw, detail.xyz, dist).toVar('terrainNormalValue');
+  const smoothNormal = varying(unpackNormal(data.y), 'terrainSmoothNormal');
+  const normal = shadingNormal(facet, smoothNormal, detail.xyz, dist).toVar('terrainNormalValue');
 
   // Every ring holds rock for its whole square; the part a finer ring draws is collapsed to a point here. That way
   // the finer ring can move without the coarser one being rebuilt.
@@ -138,19 +172,30 @@ export function createTerrainMaterial() {
   const cellX = cell.div(256).floor(), cellZ = cell.mod(256);
   const covered = cellX.greaterThan(hole.x).and(cellX.lessThan(hole.y)).and(cellZ.greaterThan(hole.z)).and(cellZ.lessThan(hole.w));
 
+  const day = varying(data.z.div(256).floor().div(255), 'terrainDay');
+  const pulsar = varying(data.z.mod(256).div(255), 'terrainPulsar');
+  const glowRoot = varying(data.w.div(255), 'terrainCrystals');
+  const nearest = [0, 1, 2].map(() => uniform(new THREE.Vector3(0, -1e4, 0)));
+
   const mat = new THREE.MeshStandardNodeMaterial({ metalness: 0.05, flatShading: true, side: THREE.FrontSide });
+  mat.userData.nearestCrystals = nearest.map((u) => u.value);
+  mat.userData.pulsarShade = pulsar; // Read by the pulsar's light (sky.js)
+  mat.aoNode = day;
   mat.positionNode = covered.select(vec3(0, -1e5, 0), positionLocal);
-  mat.colorNode = unpackColor(data.x).mul(float(1).add(detail.w));
+  const rock = varying(unpackColor(data.x), 'terrainColor').mul(float(1).add(detail.w)).toVar('terrainRock');
+  mat.colorNode = rock;
   mat.roughnessNode = clamp(float(0.9).sub(detail.w.mul(0.25)), 0.74, 0.98);
-  mat.emissiveNode = CAVE_GLOW.mul(normal.dot(CAVE_GLOW_DIR).mul(0.5).add(0.6)).mul(float(1).add(detail.w));
+  const crystalLight = crystalColor().mul(glowRoot.mul(glowRoot)).mul(crystalRelief(positionWorld, normal, smoothNormal, ...nearest)).mul(CRYSTAL_POWER);
+  mat.emissiveNode = CAVE_GLOW.mul(normal.dot(CAVE_GLOW_DIR).mul(0.5).add(0.6)).mul(float(1).add(detail.w)).mul(day.mul(0.4).add(0.6))
+    .add(rock.mul(crystalLight));
   mat.normalNode = cameraViewMatrix.mul(vec4(normal, 0)).xyz;
   // The ground burns where the Arbiter looks, or just looked. Added after the lighting, since it needs the shadow map:
   // what the Arbiter cannot see does not burn. shade: the shadow of its light, 0..1 (set by the Watcher)
   mat.userData.setBurn = (shade) => {
     const burn = burnAt(positionWorld);
     const seen = normal.dot(ARBITER_EYE.sub(positionWorld).normalize()).smoothstep(0.02, 0.25).mul(shade).toVar('burnSeen');
-    addHaze(mat, output.rgb.mul(float(1).sub(burn.char.mul(seen).mul(0.72))).add(burnColor(burn.glow.mul(seen))));
+    addHaze(mat, output.rgb.mul(float(1).sub(burn.char.mul(seen).mul(0.72))).add(burnColor(burn.glow.mul(seen))), day);
     mat.needsUpdate = true;
   };
-  return addHaze(mat);
+  return addHaze(mat, output.rgb, day);
 }

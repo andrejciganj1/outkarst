@@ -1,5 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { SPAWN_X, SPAWN_Z, SANCTUM_X, SANCTUM_Z, TERRAIN_CFG, REGIONS, SHELVES, CANYON, SPIRES, ARCHES, DUNES, CRATER } from './terrainMath.js';
+import { CRYSTAL_REACH, CRYSTAL_TABLE, fillCrystalTable } from './crystals.js';
+import { PULSAR_DIR } from './haze.js';
+import { SPAWN_X, SPAWN_Z, SPAWN_LAND, SANCTUM_X, SANCTUM_Z, TERRAIN_CFG, BOWL, REGIONS, SHELVES, CANYON, CAVES, HALL_PILLARS, SPIRES, ARCHES, DUNES, CRATER } from './terrainMath.js';
 
 // 5-Ring Nested GPU-Resident Clipmap 3D Volumetric Terrain Engine
 // Runs WGSL Compute Passes (2D column prepass -> 3D SDF -> 2-pass thin-sheet pruner ->
@@ -40,11 +42,21 @@ struct ColData {
   j: vec4<f32>, // arches weight, floor, base, hall
   k: vec4<f32>, // fin dist, half, top, roof
   l: vec4<f32>, // opening across, wide, sill, height
-  m: vec4<f32>, // dunes weight, sand, near the ring, 0
+  m: vec4<f32>, // dunes weight, sand, near the ring, how far around the tall cavern
   n: vec4<f32>, // rock in the sand: dist, radius, top, shelf
   o: vec4<f32>, // crater weight, ground, crack distance, crack depth
   p: vec4<f32>, // rim: dist, radius, top, shelf
   q: vec4<f32>, // table rock: dist, ground, cap radius, height
+  r: vec4<f32>, // caves weight, floor, upper floor, top
+  s: vec4<f32>, // lower maze: tunnel, room, room radius, sinkhole
+  t: vec4<f32>, // upper maze: tunnel, room, room radius, width of tunnels
+  u: vec4<f32>, // groove, hall, court, tall cavern
+};
+
+// Cave crystals near this ring (crystals.js): xyz, strength (0: none)
+struct Crystals {
+  corner: vec4<f32>,
+  at: array<vec4<f32>, ${CRYSTAL_TABLE.SPAN * CRYSTAL_TABLE.SPAN * CRYSTAL_TABLE.SLOTS}>,
 };
 
 struct DrawIndirect {
@@ -56,13 +68,14 @@ struct DrawIndirect {
 
 @group(0) @binding(0) var<uniform> params: Params;
 @group(0) @binding(1) var<storage, read_write> cols: array<ColData>;
-@group(0) @binding(2) var<storage, read_write> densityA: array<f32>;
+@group(0) @binding(2) var<storage, read_write> densityA: array<f32>; // From computeVertices on: the colour at each vertex
 @group(0) @binding(3) var<storage, read_write> densityB: array<f32>;
 @group(0) @binding(4) var<storage, read_write> cellVerts: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> outPos: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> outCol: array<vec4<f32>>;
 @group(0) @binding(7) var<storage, read_write> indirect: DrawIndirect;
-@group(0) @binding(8) var<storage, read_write> grounded: array<u32>;
+@group(0) @binding(8) var<storage, read_write> grounded: array<u32>; // From computeVertices on: the light at each vertex
+@group(0) @binding(9) var<uniform> crystals: Crystals;
 
 // 100% bit-exact 32-bit integer hash (identical between CPU JS and GPU WGSL!)
 fn hashU32(v: u32) -> f32 {
@@ -147,17 +160,22 @@ fn fbm3(x: f32, y: f32, z: f32, seed: f32) -> f32 {
   return val;
 }
 
+fn bowlRise(x: f32, z: f32) -> f32 {
+  let t = max(0.0, length(vec2<f32>(x - (${SANCTUM_X.toFixed(1)}), z - (${SANCTUM_Z.toFixed(1)}))) - ${BOWL.FROM.toFixed(1)}) / ${BOWL.SPAN.toFixed(1)};
+  return ${BOWL.RISE.toFixed(1)} * t * t;
+}
+
 fn getMacroElevation(x: f32, z: f32) -> f32 {
   let rSanctum = length(vec2<f32>(x - ${SANCTUM_X.toFixed(1)}, z - ${SANCTUM_Z.toFixed(1)}));
   let continent = fbm2(x * 0.00014 + 3.1, z * 0.00014 - 1.7, 3);
   let ridges = abs(fbm2(x * 0.00024 - 5.2, z * 0.00024 + 4.4, 2));
   let plates = fbm2(x * 0.00038 + 9.8, z * 0.00038 + 2.1, 2);
 
-  var macroY = 380.0 + continent * 340.0 + ridges * 240.0 + plates * 130.0;
+  var macroY = 380.0 + continent * 340.0 + ridges * 240.0 + plates * 130.0 + bowlRise(x, z);
 
   let dSpawn = length(vec2<f32>(x - ${SPAWN_X.toFixed(1)}, z - ${SPAWN_Z.toFixed(1)}));
   let spawnBlend = 1.0 - smoothstep(260.0, 1350.0, dSpawn);
-  macroY = mix(macroY, 780.0, spawnBlend);
+  macroY = mix(macroY, ${SPAWN_LAND.toFixed(1)}, spawnBlend);
 
   let sanctumBlend = smoothstep(420.0, 2600.0, rSanctum);
   macroY = mix(20.0, macroY, sanctumBlend);
@@ -166,16 +184,18 @@ fn getMacroElevation(x: f32, z: f32) -> f32 {
 }
 
 // Same as regionTint in terrainMath.js
-struct Regions { shelves: f32, warm: f32, spires: f32, arches: f32, dunes: f32, crater: f32 };
+struct Regions { shelves: f32, warm: f32, caves: f32, spires: f32, arches: f32, dunes: f32, crater: f32 };
 fn regionTint(x: f32, z: f32) -> Regions {
   let zw = z + fbm2(x * 0.0011 + 21.3, z * 0.0011 - 6.1, 3) * ${REGIONS.WANDER.toFixed(1)};
   let fade = ${REGIONS.FADE.toFixed(1)};
   let warmMin = ${REGIONS.WARM_MIN.toFixed(1)};
   let warmMax = ${REGIONS.WARM_MAX.toFixed(1)};
+  let cavesMin = ${REGIONS.CAVES_MIN.toFixed(1)};
   let spiresMin = ${REGIONS.SPIRES_MIN.toFixed(1)};
   let archesMin = ${REGIONS.ARCHES_MIN.toFixed(1)};
   let dunesMin = ${REGIONS.DUNES_MIN.toFixed(1)};
   let pastWarmMin = smoothstep(warmMin - fade, warmMin + fade, zw);
+  let pastCaves = smoothstep(cavesMin - fade, cavesMin + fade, zw);
   let pastSpires = smoothstep(spiresMin - fade, spiresMin + fade, zw);
   let pastArches = smoothstep(archesMin - fade, archesMin + fade, zw);
   let crater = 1.0 - smoothstep(${REGIONS.CRATER_REACH.toFixed(1)}, ${REGIONS.CRATER_REACH.toFixed(1)} + 400.0, length(vec2<f32>(x - (${SANCTUM_X.toFixed(1)}), z - (${SANCTUM_Z.toFixed(1)}))));
@@ -184,7 +204,8 @@ fn regionTint(x: f32, z: f32) -> Regions {
   return Regions(
     shelves,
     pastWarmMin * (1.0 - shelves),
-    pastSpires * (1.0 - pastWarmMin),
+    pastCaves * (1.0 - pastWarmMin),
+    pastSpires * (1.0 - pastCaves),
     pastArches * (1.0 - pastSpires),
     pastDunes * (1.0 - pastArches),
     1.0 - pastDunes
@@ -338,6 +359,165 @@ fn canyonDensity(x: f32, y: f32, z: f32, col: ColData) -> f32 {
   );
   d = max(d, max(deck, riftDeck) * 0.07);
   return clamp(d, -1.8, 2.5);
+}
+
+// Caves region: same as maze, caveColumn, storeyDepth and caveDensity in terrainMath.js
+fn grooveNoise(x: f32, z: f32) -> f32 { return fbm2(x * 0.0072 + 13.8, z * 0.0072 - 41.6, 2); }
+
+fn mazeCentre(i: f32, j: f32, seed: f32) -> vec2<f32> {
+  return vec2<f32>(
+    i + 0.5 + (hash2(vec2<f32>(i + seed, j)) - 0.5) * 0.44,
+    j + 0.5 + (hash2(vec2<f32>(i, j + seed)) - 0.5) * 0.44
+  ) * ${CAVES.CELL.toFixed(1)};
+}
+
+fn tunnelDistance(p: vec2<f32>, a: vec2<f32>, b: vec2<f32>) -> f32 {
+  let d = b - a;
+  return length(p - a - d * clamp(dot(p - a, d) / dot(d, d), 0.0, 1.0));
+}
+
+fn maze(p: vec2<f32>, seed: f32) -> vec4<f32> {
+  let c = floor(p / ${CAVES.CELL.toFixed(1)});
+  var m = vec4<f32>(500.0, 500.0, 0.0, 500.0);
+  for (var dj = -1.0; dj <= 1.0; dj += 1.0) {
+    for (var di = -1.0; di <= 1.0; di += 1.0) {
+      let i = c.x + di;
+      let j = c.y + dj;
+      let at = mazeCentre(i, j, seed);
+      let way = hash2(vec2<f32>(i + seed + 311.0, j));
+      let both = hash2(vec2<f32>(i + seed + 311.0, j + 1.0)) >= 0.62 && hash2(vec2<f32>(i - 1.0 + seed + 311.0, j)) <= 0.38;
+      if (way < 0.62 || both) { m.x = min(m.x, tunnelDistance(p, at, mazeCentre(i, j - 1.0, seed))); }
+      if (way > 0.38 || both) { m.x = min(m.x, tunnelDistance(p, at, mazeCentre(i + 1.0, j, seed))); }
+      let kind = hash2(vec2<f32>(i, j + seed + 311.0));
+      if (kind > ${CAVES.CAVERNS.toFixed(2)}) { continue; }
+      let dist = length(p - at);
+      let size = ${CAVES.CAVERN.toFixed(1)} - 65.0 * abs(kind - 0.3);
+      if (dist - size < m.y - m.z) { m.y = dist; m.z = size; }
+      if (kind < ${CAVES.SINKS.toFixed(2)}) { m.w = min(m.w, dist); }
+    }
+  }
+  return m;
+}
+
+fn caveWarp(x: f32, z: f32) -> vec2<f32> {
+  return vec2<f32>(fbm2(x * 0.0065 + 3.3, z * 0.0065 - 8.1, 2), fbm2(x * 0.0065 - 17.9, z * 0.0065 + 25.4, 2)) * ${(CAVES.WARP * 2).toFixed(1)};
+}
+
+// Distance to the middle of the nearest tall cavern, and how far around it
+fn tallNear(x: f32, z: f32, p: vec2<f32>) -> vec2<f32> {
+  let c = floor(p / ${CAVES.CELL.toFixed(1)});
+  var best = vec2<f32>(500.0, 0.0);
+  for (var k = 0; k < 9; k = k + 1) {
+    let i = c.x + f32(k % 3 - 1);
+    let j = c.y + f32(k / 3 - 1);
+    let kind = hash2(vec2<f32>(i, j + 5101.0 + 311.0));
+    if (kind < ${CAVES.TALL_MIN.toFixed(2)} || kind > ${CAVES.TALL_MAX.toFixed(2)} || (i32(i) + i32(j)) % 2 != 0) { continue; }
+    let m = mazeCentre(i, j, 5101.0);
+    if (length(m - p) > 180.0) { continue; }
+    var at = m;
+    for (var n = 0; n < 8; n = n + 1) { at = m - caveWarp(at.x, at.y); }
+    let to = vec2<f32>(x, z) - at;
+    let d = length(to);
+    if (d >= best.x || length(at - vec2<f32>(${CAVES.HALL_X.toFixed(1)}, ${CAVES.HALL_Z.toFixed(1)})) < 155.0) { continue; }
+    ${CAVES.TOWERS.map(([tx, tz]) => `if (length(at - vec2<f32>(${tx.toFixed(1)}, ${tz.toFixed(1)})) < 135.0) { continue; }`).join('\n    ')}
+    if (regionTint(at.x, at.y).caves <= 0.8) { continue; }
+    best = vec2<f32>(d, fract(atan2(to.y, to.x) / ${(Math.PI * 2).toFixed(7)} - hash2(vec2<f32>(i + 7411.0, j)) + 2.0));
+  }
+  return best;
+}
+
+fn tallDepth(openBefore: f32, up: f32, storey: f32, dist: f32, around: f32, rough: f32) -> f32 {
+  let h = max(0.0, up);
+  let rim = ${CAVES.TALL.toFixed(1)} + ${CAVES.GALLERY.toFixed(1)} * smoothstep(storey - 2.0, storey, h);
+  let open = max(openBefore, min((1.0 - length(vec2<f32>(dist / rim, max(0.0, h - storey - 10.0) / 32.0))) * rim + rough * 0.4, up - rough * 0.1));
+  var rock = 11.0 + 6.0 * smoothstep(storey + 14.0, storey + 40.0, h) - dist;
+  if (storey > 12.0) {
+    rock = max(rock, min(${CAVES.SPIRAL.toFixed(1)} - dist, storey * min(1.0, around * 1.15) - h));
+    let angle = around * ${(Math.PI * 2).toFixed(7)};
+    let along = dist * cos(angle);
+    let across = abs(dist * sin(angle));
+    if (along > 0.0) { rock = max(rock, min(min(6.5 - across, storey - h), min(h - storey + 9.0, ${(CAVES.TALL + 6).toFixed(1)} - along))); }
+  }
+  return min(open, -rock);
+}
+
+fn caveColumn(x: f32, z: f32, weight: f32, warm: f32, col: ptr<function, ColData>) {
+  let p = vec2<f32>(x, z) + caveWarp(x, z);
+  let tall = tallNear(x, z, p);
+  let hall = length(vec2<f32>(x - (${CAVES.HALL_X.toFixed(1)}), z - (${CAVES.HALL_Z.toFixed(1)})));
+  var court = 500.0;
+  ${CAVES.TOWERS.map(([tx, tz]) => `court = min(court, length(vec2<f32>(x - (${tx.toFixed(1)}), z - (${tz.toFixed(1)}))));`).join('\n  ')}
+  let base = ${CAVES.FLOOR.toFixed(1)} + fbm2(x * 0.0026 + 51.3, z * 0.0026 - 12.7, 2) * 26.0;
+  let dome = 1.0 - smoothstep(60.0, 210.0, hall);
+  let forest = smoothstep(0.48, 0.62, noise2D(x * 0.0043 + 31.7, z * 0.0043 - 6.4)) * smoothstep(0.5, 0.64, noise2D(x * 0.027 - 11.2, z * 0.027 + 3.9))
+    * smoothstep(80.0, 125.0, court) * (1.0 - dome);
+  let n = grooveNoise(x, z);
+  let slope = length(vec2<f32>(grooveNoise(x + 8.0, z) - n, grooveNoise(x, z + 8.0) - n)) / 8.0;
+  (*col).r = vec4<f32>(weight, base, base + ${CAVES.STOREY.toFixed(1)} * smoothstep(-0.22, 0.12, fbm2(x * 0.0031 - 29.4, z * 0.0031 + 7.7, 2)),
+    ${CAVES.TOP.toFixed(1)} + fbm2(x * 0.0038 + 8.2, z * 0.0038 + 61.9, 3) * 26.0 + ${CAVES.HALL_DOME.toFixed(1)} * dome + ${CAVES.PINNACLE.toFixed(1)} * forest);
+  (*col).s = maze(p, 5101.0);
+  (*col).s.w += 40.0 * (1.0 - smoothstep(0.55, 0.7, weight));
+  (*col).t = vec4<f32>(maze(p + ${(CAVES.CELL / 2).toFixed(1)}, 5903.0).xyz, max(${CAVES.NARROWEST.toFixed(2)}, 0.85 + 0.5 * noise2D(x * 0.011 - 4.4, z * 0.011 + 19.2)));
+  let nearHall = 60.0 * (1.0 - smoothstep(60.0, 110.0, hall));
+  let inHall = 60.0 * (1.0 - smoothstep(30.0, 60.0, hall));
+  (*col).s += vec4<f32>(inHall, nearHall, 0.0, nearHall);
+  (*col).t += vec4<f32>(inHall, nearHall, 0.0, 0.0);
+  if (warm > 0.001) {
+    let border = abs(weight - ${CAVES.BORDER.toFixed(2)}) * ${(REGIONS.FADE * 1.33).toFixed(4)};
+    (*col).s.x = min((*col).s.x, border);
+    (*col).t.x = min((*col).t.x, border);
+  }
+  (*col).u = vec4<f32>(min(500.0, abs(n) / max(0.0008, slope)) + dome * 60.0, hall, court, tall.x);
+  (*col).m.w = tall.y;
+}
+
+fn storeyDepth(y: f32, base: f32, m: vec3<f32>, wide: f32, rough: f32) -> f32 {
+  let up = y - base;
+  if (up > 60.0 || up < -10.0) { return -20.0; }
+  let h = max(0.0, up);
+  let halfWidth = ${CAVES.HALF.toFixed(1)} * wide;
+  var open = (1.0 - length(vec2<f32>(m.x / halfWidth, h / ${CAVES.HEIGHT.toFixed(1)}))) * halfWidth;
+  if (m.z > 0.0) {
+    open = max(open, (1.0 - length(vec2<f32>(m.y / m.z, h / (m.z * 0.6 + 8.0)))) * m.z);
+    if (m.z > 26.0) {
+      let middle = h / 12.0 - 1.0;
+      open = min(open, m.y - 7.5 - 4.0 * middle * middle);
+    }
+  }
+  return min(open + rough * 0.5, up - rough * 0.2);
+}
+
+// x: the rock without its tunnels, y: how far inside open space
+fn caveDensity(x: f32, y: f32, z: f32, col: ColData) -> vec2<f32> {
+  let rough = noise3D(x * 0.034, y * 0.03, z * 0.034, ${(TERRAIN_CFG.SEED + 2503).toFixed(1)}) * 7.0 + noise3D(x * 0.08, y * 0.08, z * 0.08, ${(TERRAIN_CFG.SEED + 2609).toFixed(1)}) * 2.4;
+  let top = col.r.w;
+  var d = (top + rough * 0.4 - y) * 0.07;
+  d = min(d, max((col.u.x + rough * 0.4 - ${CAVES.GROOVE_HALF.toFixed(1)}) * 0.06, (top - ${CAVES.GROOVE_DEPTH.toFixed(1)} - y) * 0.07));
+
+  var open = max(storeyDepth(y, col.r.y, col.s.xyz, col.t.w, rough), storeyDepth(y, col.r.z, col.t.xyz, col.t.w, rough));
+  let up = y - col.r.y;
+  if (col.u.w < ${(CAVES.TALL + CAVES.GALLERY + 25).toFixed(1)}) { open = tallDepth(open, up, col.r.z - col.r.y, col.u.w, col.m.w, rough); }
+  let tier = floor(up / ${CAVES.COURT_STEP.toFixed(1)});
+  open = max(open, min(${CAVES.SINK.toFixed(1)} + max(0.0, y - top + 26.0) * 0.45 + rough * 0.5 - col.s.w, up));
+  open = max(open, min(${CAVES.COURT.toFixed(1)} + ${CAVES.COURT_LEDGE.toFixed(1)} * (tier + smoothstep(0.85, 1.0, up / ${CAVES.COURT_STEP.toFixed(1)} - tier)) + rough * 0.5 - col.u.z, up - rough * 0.1));
+  let hall = col.u.y;
+  if (hall < ${CAVES.HALL_RADIUS.toFixed(1)} + 20.0) {
+    let h = max(0.0, up);
+    var inside = (1.0 - length(vec2<f32>(hall / ${CAVES.HALL_RADIUS.toFixed(1)}, h / ${CAVES.HALL_HEIGHT.toFixed(1)}))) * ${CAVES.HALL_RADIUS.toFixed(1)} + rough * 0.6;
+    let across = h / 38.0 - 1.0;
+    let p = vec2<f32>(x - (${CAVES.HALL_X.toFixed(1)}), z - (${CAVES.HALL_Z.toFixed(1)}));
+    var pillar = 500.0;
+    ${HALL_PILLARS.map(([px, pz]) => `pillar = min(pillar, length(p - vec2<f32>(${px.toFixed(7)}, ${pz.toFixed(7)})));`).join('\n    ')}
+    inside = min(inside, pillar - ${CAVES.HALL_PILLAR.toFixed(1)} - 5.0 * min(1.0, across * across) - rough * 0.3);
+    inside = max(inside, ${CAVES.HALL_OCULUS.toFixed(1)} + rough * 0.5 - hall);
+    open = max(open, min(inside, up - 10.0 * (1.0 - smoothstep(8.0, 34.0, hall)) - rough * 0.1));
+  }
+  if (col.g.x > 0.001) {
+    let q = max(0.0, up) / ${CAVES.EDGE_STEP.toFixed(1)};
+    let level = floor(q);
+    d = min(d, (col.r.x - 0.45 - ${CAVES.EDGE_LEDGE.toFixed(3)} * (level + smoothstep(0.85, 1.0, q - level))) * 30.0 + rough * 0.06);
+  }
+  return vec2<f32>(clamp(d, -1.8, 2.5), open - 60.0 * (1.0 - smoothstep(0.3, 0.42, col.r.x)));
 }
 
 // Spires region: same as spireColumn, pillarDensity and spireDensity in terrainMath.js
@@ -653,6 +833,11 @@ fn computeColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
     let riftNear = 1.0 - smoothstep(180.0, 420.0, col.f.x);
     bedrock += (mix(col.d.w, min(col.d.w, col.f.y), riftNear) - 12.0) * region.warm;
   }
+  if (region.caves > 0.001) {
+    caveColumn(wx, wz, region.caves, region.warm, &col);
+    top = max(top, col.r.w + 4.0);
+    bedrock += (col.r.y - 12.0) * region.caves;
+  }
   if (region.spires > 0.001) {
     bedrock += spireColumn(wx, wz, region.spires, &col) * region.spires;
     top = max(top, col.g.z);
@@ -669,6 +854,7 @@ fn computeColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
     top = max(top, craterColumn(wx, wz, macroY, region.crater, &col));
     bedrock += (col.o.y - col.o.w - 12.0) * region.crater;
   }
+  if (region.caves > 0.3) { bedrock = min(bedrock, col.r.y - 12.0); }
   col.g.z = strataPhase;
   col.a = vec4<f32>(macroY, top, max(-155.0, bedrock), 0.0);
   cols[cIdx] = col;
@@ -705,6 +891,10 @@ fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
   if (col.j.x > 0.001) { d += archDensity(x, localY, z, col) * col.j.x; }
   if (col.m.x > 0.001) { d += duneDensity(x, localY, z, col) * col.m.x; }
   if (col.o.x > 0.001) { d += craterDensity(x, localY, z, col) * col.o.x; }
+  if (col.r.x > 0.001) {
+    let cave = caveDensity(x, localY, z, col);
+    d = min(d + cave.x * col.r.x, max(-1.8, -cave.y * 0.065));
+  }
   densityA[idx] = max(d, (karstFloor - localY) * 0.32);
 }
 
@@ -875,19 +1065,70 @@ fn packNormal(n: vec3<f32>) -> f32 {
   return q.x * 2048.0 + q.y + 1.0;
 }
 
-fn unpackNormal(v: f32) -> vec3<f32> {
-  let u = u32(v - 1.0);
-  let o = vec2<f32>(f32(u / 2048u), f32(u % 2048u)) / 2047.0 * 2.0 - 1.0;
-  let y = 1.0 - abs(o.x) - abs(o.y);
-  let s = select(vec2<f32>(-1.0), vec2<f32>(1.0), o >= vec2<f32>(0.0));
-  let xz = select((1.0 - abs(o.yx)) * s, o, y >= 0.0);
-  return normalize(vec3<f32>(xz.x, y, xz.y));
-}
-
-// Colour in one float (3 x 8 bits, square-root encoded). It is the same at all three corners of a triangle.
+// Colour in one float (3 x 8 bits, square-root encoded), unpacked per vertex and blended across the triangle.
 fn packColor(c: vec3<f32>) -> f32 {
   let q = round(sqrt(clamp(c, vec3<f32>(0.0), vec3<f32>(1.0))) * 255.0);
   return q.x * 65536.0 + q.y * 256.0 + q.z;
+}
+
+// Metres of open air from p towards dir, up to far. 1e5 if that leads out to the sky, -1 if it leaves the ring.
+fn openAir(p: vec3<f32>, dir: vec3<f32>, far: f32) -> f32 {
+  let size = vec3<i32>(params.dims.xyz);
+  let yStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(size.y - 1);
+  var t = params.origin.z * 0.5;
+  for (var k = 0; k < 40 && t < far; k = k + 1) {
+    let q = p + dir * t;
+    let i = vec2<i32>(round((q.xz - params.origin.xy) / params.origin.z));
+    if (i.x < 0 || i.y < 0 || i.x >= size.x || i.y >= size.z) { return -1.0; }
+    let c = i.y * size.x + i.x;
+    let localY = q.y - cols[c].a.x;
+    if (localY > cols[c].a.y + 6.0) { return 1e5; }
+    let iy = clamp(i32(round((localY - (${LOCAL_Y_MIN.toFixed(1)})) / yStep)), 0, size.y - 1);
+    if (densityB[(i.y * size.y + iy) * size.x + i.x] > 0.0) { return t; }
+    t += max(params.origin.z * 0.8, min(t * 0.12, 10.0));
+  }
+  return far;
+}
+
+// Light at a point of the caves: daylight from the whole sky, straight from the pulsar, and from the crystals.
+// 0..1 each, packed; everywhere else full daylight.
+fn caveLight(p: vec3<f32>, n: vec3<f32>, weight: f32) -> u32 {
+  let inCaves = smoothstep(0.25, 0.42, weight);
+  if (inCaves <= 0.0) { return pack4x8unorm(vec4<f32>(1.0, 1.0, 0.0, 0.0)); }
+  let start = p + n * params.origin.z * 1.1;
+  var sky = 0.0;
+  var all = 0.0;
+  for (var k = 0; k < 17; k = k + 1) {
+    let up = 0.12 + 0.86 * (f32(k) + 0.5) / 17.0;
+    let a = f32(k) * 2.39996;
+    let dir = vec3<f32>(vec2<f32>(cos(a), sin(a)) * sqrt(1.0 - up * up), up).xzy;
+    let w = max(dot(n, dir), 0.0) + 0.12;
+    let air = openAir(start, dir, 260.0);
+    if (air < 0.0) { continue; }
+    all += w;
+    if (air > 1e4) { sky += w; }
+  }
+  let day = min(1.0, 1.2 * sky / max(all, 0.01));
+  let sun = select(0.0, 1.0, openAir(start, vec3<f32>(${PULSAR_DIR.join(', ')}), 300.0) > 1e4);
+
+  var glow = 0.0;
+  let home = vec2<i32>(floor((p.xz - crystals.corner.xy) / ${CRYSTAL_TABLE.CELL.toFixed(1)}));
+  for (var k = 0; k < ${9 * CRYSTAL_TABLE.SLOTS}; k = k + 1) {
+    let cell = home + vec2<i32>((k / ${CRYSTAL_TABLE.SLOTS}) % 3 - 1, k / ${3 * CRYSTAL_TABLE.SLOTS} - 1);
+    if (min(cell.x, cell.y) < 0 || max(cell.x, cell.y) >= ${CRYSTAL_TABLE.SPAN}) { continue; }
+    let c = crystals.at[(cell.y * ${CRYSTAL_TABLE.SPAN} + cell.x) * ${CRYSTAL_TABLE.SLOTS} + k % ${CRYSTAL_TABLE.SLOTS}];
+    if (c.w == 0.0) { continue; }
+    let to = c.xyz - start;
+    let d = length(to);
+    let near = d / ${CRYSTAL_REACH.toFixed(1)};
+    if (near >= 1.0) { continue; }
+    let facing = max(dot(n, to / max(d, 0.1)) * 0.7 + 0.3, 0.0);
+    let strength = facing * (1.0 - near * near) * (1.0 - near * near) / (1.0 + d * d / 320.0) * c.w;
+    if (strength < 0.004) { continue; }
+    if (d > 6.0 && openAir(start, to / d, d - 4.0) < d - 4.0) { continue; }
+    glow += strength;
+  }
+  return pack4x8unorm(vec4<f32>(mix(1.0, day, inCaves), mix(1.0, sun, inCaves), sqrt(min(glow, 1.0)), 0.0));
 }
 
 @compute @workgroup_size(4, 4, 4)
@@ -959,17 +1200,31 @@ fn computeVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
   let yStep = ${LOCAL_Y_SPAN.toFixed(1)} / f32(gy - 1u);
   let localY = ${LOCAL_Y_MIN.toFixed(1)} + (f32(gid.y) + avg.y) * yStep;
 
-  // Smooth normal from the density field over two voxels, for shading only. The lattice follows macroY, so its slope
-  // has to be taken out of the horizontal part.
-  let base = vec3<i32>(gid) + vec3<i32>(round(avg));
-  let slopeY = (densityAt(base + vec3<i32>(0, 1, 0)) - densityAt(base - vec3<i32>(0, 1, 0))) / (2.0 * yStep);
-  let slopeX = (densityAt(base + vec3<i32>(1, 0, 0)) - densityAt(base - vec3<i32>(1, 0, 0))) / (2.0 * params.origin.z);
-  let slopeZ = (densityAt(base + vec3<i32>(0, 0, 1)) - densityAt(base - vec3<i32>(0, 0, 1))) / (2.0 * params.origin.z);
+  // Smooth normal from the density field, for shading only: the slope at the eight corners of the cell, blended at the
+  // vertex. Taking the nearest corner alone makes neighbours jump and shows the grid. The lattice follows macroY, so its
+  // slope has to be taken out of the horizontal part.
+  var grad = vec3<f32>(0.0);
+  for (var k = 0u; k < 8u; k = k + 1u) {
+    let c = corners[k];
+    let w = mix(1.0 - avg, avg, c);
+    let q = vec3<i32>(gid) + vec3<i32>(c);
+    grad += w.x * w.y * w.z * vec3<f32>(
+      densityAt(q + vec3<i32>(1, 0, 0)) - densityAt(q - vec3<i32>(1, 0, 0)),
+      densityAt(q + vec3<i32>(0, 1, 0)) - densityAt(q - vec3<i32>(0, 1, 0)),
+      densityAt(q + vec3<i32>(0, 0, 1)) - densityAt(q - vec3<i32>(0, 0, 1)));
+  }
+  let slopeX = grad.x / (2.0 * params.origin.z);
+  let slopeY = grad.y / (2.0 * yStep);
+  let slopeZ = grad.z / (2.0 * params.origin.z);
   let macroX = (c10.a.x + c11.a.x - c00.a.x - c01.a.x) / (2.0 * params.origin.z);
   let macroZ = (c01.a.x + c11.a.x - c00.a.x - c10.a.x) / (2.0 * params.origin.z);
   let n = -vec3<f32>(slopeX - slopeY * macroX, slopeY, slopeZ - slopeY * macroZ);
 
-  cellVerts[cIdx] = vec4<f32>(vx, mY + localY, vz, packNormal(n / max(length(n), 1e-6)));
+  let normal = n / max(length(n), 1e-6);
+  cellVerts[cIdx] = vec4<f32>(vx, mY + localY, vz, packNormal(normal));
+  grounded[cIdx] = caveLight(vec3<f32>(vx, mY + localY, vz), normal, c00.r.x);
+  let shade = shadeColor(vec3<f32>(vx, mY + localY, vz), normal);
+  densityA[cIdx] = packColor(shade.xyz) * shade.w;
 }
 
 // Same as the sand part of softGround in terrainMath.js
@@ -981,11 +1236,8 @@ fn isSand(p: vec3<f32>, dunes: f32) -> bool {
 }
 
 // w: -1 for sand, else 1
-fn shadeColor(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, smoothN: vec3<f32>) -> vec4<f32> {
-  // Mostly the smooth normal: facets alone turn the steps of the 5m grid into rows of coloured tiles
-  let n = normalize(normalize(cross(b - a, c - a)) * 0.35 + smoothN);
-  let mid = (a + b + c) / 3.0;
-  let yNorm = clamp(mid.y / 950.0, 0.0, 1.0);
+fn shadeColor(mid: vec3<f32>, n: vec3<f32>) -> vec4<f32> {
+  let yNorm = clamp((mid.y - bowlRise(mid.x, mid.z)) / 950.0, 0.0, 1.0);
   let strata = 0.88 + 0.14 * sin(mid.y * 0.18);
   let region = regionTint(mid.x, mid.z);
   let sandy = isSand(mid, region.dunes);
@@ -1006,9 +1258,14 @@ fn shadeColor(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, smoothN: vec3<f32>) -> v
   // The spires are pale limestone, darker in bands
   let bone = vec3<f32>(0.40, 0.31, 0.20) * (1.0 - 0.45 * smoothstep(0.5, 0.75, noise2D(mid.y * 0.07, 8.5)) * smoothstep(0.0, 0.2, 0.9 - n.y));
   top = mix(top, bone * 0.8, 0.8 * region.spires);
+  // The caves are pale limestone, stained green and rust where water runs
+  let stain = noise2D(mid.x * 0.021 + 5.0, mid.z * 0.021 + mid.y * 0.03);
+  let lime = mix(mix(vec3<f32>(0.21, 0.25, 0.23), vec3<f32>(0.07, 0.15, 0.125), smoothstep(0.5, 0.75, stain)), vec3<f32>(0.22, 0.155, 0.10), 1.0 - smoothstep(0.12, 0.36, stain))
+    * (0.88 + 0.16 * sin(mid.y * 0.42));
+  top = mix(top, lime, 0.85 * region.caves);
   // The arches are golden sandstone, streaked by water down the walls
-  let streak = smoothstep(0.1, 0.6, noise2D((mid.x + mid.z) * 0.11, mid.y * 0.008)) * smoothstep(0.0, 0.3, 0.75 - abs(n.y));
-  let gold = mix(vec3<f32>(0.44, 0.215, 0.105), vec3<f32>(0.15, 0.062, 0.04), streak * 0.6) * (0.9 + 0.14 * sin(mid.y * 0.31));
+  let streak = smoothstep(0.1, 0.6, noise2D((mid.x + mid.z) * 0.05 + noise2D(mid.y * 0.03, mid.x * 0.02) * 0.7, mid.y * 0.012)) * smoothstep(0.0, 0.3, 0.75 - abs(n.y));
+  let gold = mix(vec3<f32>(0.44, 0.215, 0.105), vec3<f32>(0.15, 0.062, 0.04), streak * 0.6) * (0.9 + 0.14 * sin(mid.y * 0.24 + noise2D(mid.x * 0.013, mid.z * 0.013) * 9.0));
   top = mix(top, gold * 0.85, 0.8 * region.arches);
   // Pale sand, dark rock
   let islands = vec3<f32>(0.105, 0.082, 0.085) * strata;
@@ -1018,11 +1275,12 @@ fn shadeColor(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, smoothN: vec3<f32>) -> v
   top = mix(top, vec3<f32>(0.135, 0.125, 0.14), 0.85 * region.crater);
   var wall = mix(cDeep, cWall, min(1.0, yNorm + 0.25)) * strata;
   wall = mix(wall, rock * strata, 0.75 * region.warm);
+  wall = mix(wall, lime * 0.9, 0.85 * region.caves);
   wall = mix(wall, bone * strata, 0.75 * region.spires);
   wall = mix(wall, gold, 0.75 * region.arches);
   wall = mix(wall, islands, 0.8 * region.dunes);
   wall = mix(wall, basalt, 0.85 * region.crater);
-  let under = mix(mix(cUnder, cWarm, 0.35 * region.warm), gold * 0.6, 0.6 * region.arches);
+  let under = mix(mix(cUnder, cWarm, 0.35 * region.warm), gold * 0.6, 0.6 * region.arches) + lime * 0.6 * region.caves;
 
   if (sandy) { return vec4<f32>(top, -1.0); }
   let col = mix(under, wall, smoothstep(-0.65, -0.05, n.y));
@@ -1030,7 +1288,16 @@ fn shadeColor(a: vec3<f32>, b: vec3<f32>, c: vec3<f32>, smoothN: vec3<f32>) -> v
 }
 
 // cell: the grid cell the quad came from, so that the vertex shader can drop what a finer ring covers
-fn emitQuad(va: vec4<f32>, vb: vec4<f32>, vc: vec4<f32>, vd: vec4<f32>, flip: bool, cell: f32) {
+fn cornerLight(i: u32) -> vec2<f32> {
+  let l = round(unpack4x8unorm(grounded[i]) * 255.0);
+  return vec2<f32>(l.x * 256.0 + l.y, l.z);
+}
+
+fn emitQuad(ia: u32, ib: u32, ic: u32, id: u32, flip: bool, cell: f32) {
+  let va = cellVerts[ia];
+  let vb = cellVerts[ib];
+  let vc = cellVerts[ic];
+  let vd = cellVerts[id];
   if (va.w < 0.5 || vb.w < 0.5 || vc.w < 0.5 || vd.w < 0.5) { return; }
   let base = atomicAdd(&indirect.vertexCount, 6u);
   if (base + 6u > params.dims.w) { return; }
@@ -1041,25 +1308,25 @@ fn emitQuad(va: vec4<f32>, vb: vec4<f32>, vc: vec4<f32>, vd: vec4<f32>, flip: bo
   let p3 = select(vd.xyz, vc.xyz, flip);
   let p4 = select(vc.xyz, vd.xyz, flip);
 
-  let n0 = unpackNormal(va.w);
-  let n1 = unpackNormal(select(vb.w, vc.w, flip));
-  let n2 = unpackNormal(select(vc.w, vb.w, flip));
-  let n3 = unpackNormal(select(vd.w, vc.w, flip));
-  let n4 = unpackNormal(select(vc.w, vd.w, flip));
-
-  // x = packed colour, yzw = smooth normal (see terrainMaterial.js)
+  // Packed: colour, smooth normal, daylight and pulsar, light of the crystals (unpacked in terrainMaterial.js)
+  let w0 = vec3<f32>(va.w, cornerLight(ia));
+  let w1 = vec3<f32>(select(vb.w, vc.w, flip), cornerLight(select(ib, ic, flip)));
+  let w2 = vec3<f32>(select(vc.w, vb.w, flip), cornerLight(select(ic, ib, flip)));
+  let w3 = vec3<f32>(select(vd.w, vc.w, flip), cornerLight(select(id, ic, flip)));
+  let w4 = vec3<f32>(select(vc.w, vd.w, flip), cornerLight(select(ic, id, flip)));
   // Negative for sand, which has its own close-up detail (terrainMaterial.js)
-  let s1 = shadeColor(p0, p1, p2, (n0 + n1 + n2) / 3.0);
-  let s2 = shadeColor(p0, p4, p3, (n0 + n4 + n3) / 3.0);
-  let c1 = packColor(s1.xyz) * s1.w;
-  let c2 = packColor(s2.xyz) * s2.w;
+  let c0 = densityA[ia];
+  let c1 = densityA[select(ib, ic, flip)];
+  let c2 = densityA[select(ic, ib, flip)];
+  let c3 = densityA[select(id, ic, flip)];
+  let c4 = densityA[select(ic, id, flip)];
 
-  outPos[base + 0u] = vec4<f32>(p0, cell); outCol[base + 0u] = vec4<f32>(c1, n0);
-  outPos[base + 1u] = vec4<f32>(p1, cell); outCol[base + 1u] = vec4<f32>(c1, n1);
-  outPos[base + 2u] = vec4<f32>(p2, cell); outCol[base + 2u] = vec4<f32>(c1, n2);
-  outPos[base + 3u] = vec4<f32>(p0, cell); outCol[base + 3u] = vec4<f32>(c2, n0);
-  outPos[base + 4u] = vec4<f32>(p4, cell); outCol[base + 4u] = vec4<f32>(c2, n4);
-  outPos[base + 5u] = vec4<f32>(p3, cell); outCol[base + 5u] = vec4<f32>(c2, n3);
+  outPos[base + 0u] = vec4<f32>(p0, cell); outCol[base + 0u] = vec4<f32>(c0, w0);
+  outPos[base + 1u] = vec4<f32>(p1, cell); outCol[base + 1u] = vec4<f32>(c1, w1);
+  outPos[base + 2u] = vec4<f32>(p2, cell); outCol[base + 2u] = vec4<f32>(c2, w2);
+  outPos[base + 3u] = vec4<f32>(p0, cell); outCol[base + 3u] = vec4<f32>(c0, w0);
+  outPos[base + 4u] = vec4<f32>(p4, cell); outCol[base + 4u] = vec4<f32>(c4, w4);
+  outPos[base + 5u] = vec4<f32>(p3, cell); outCol[base + 5u] = vec4<f32>(c3, w3);
 }
 
 // Pass 4: Emit Quads directly into Three.js StorageBufferAttributes
@@ -1085,28 +1352,28 @@ fn emitQuads(@builtin(global_invocation_id) gid: vec3<u32>) {
 
   if (solid0 != (densityB[gIdx + 1u] > 0.0)) {
     emitQuad(
-      cellVerts[(iz - 1u) * sz + (iy - 1u) * sy + ix],
-      cellVerts[(iz - 1u) * sz + iy * sy + ix],
-      cellVerts[iz * sz + iy * sy + ix],
-      cellVerts[iz * sz + (iy - 1u) * sy + ix],
+      (iz - 1u) * sz + (iy - 1u) * sy + ix,
+      (iz - 1u) * sz + iy * sy + ix,
+      iz * sz + iy * sy + ix,
+      iz * sz + (iy - 1u) * sy + ix,
       !solid0, cell
     );
   }
   if (solid0 != (densityB[gIdx + sy] > 0.0)) {
     emitQuad(
-      cellVerts[(iz - 1u) * sz + iy * sy + (ix - 1u)],
-      cellVerts[iz * sz + iy * sy + (ix - 1u)],
-      cellVerts[iz * sz + iy * sy + ix],
-      cellVerts[(iz - 1u) * sz + iy * sy + ix],
+      (iz - 1u) * sz + iy * sy + (ix - 1u),
+      iz * sz + iy * sy + (ix - 1u),
+      iz * sz + iy * sy + ix,
+      (iz - 1u) * sz + iy * sy + ix,
       !solid0, cell
     );
   }
   if (solid0 != (densityB[gIdx + sz] > 0.0)) {
     emitQuad(
-      cellVerts[iz * sz + (iy - 1u) * sy + (ix - 1u)],
-      cellVerts[iz * sz + (iy - 1u) * sy + ix],
-      cellVerts[iz * sz + iy * sy + ix],
-      cellVerts[iz * sz + iy * sy + (ix - 1u)],
+      iz * sz + (iy - 1u) * sy + (ix - 1u),
+      iz * sz + (iy - 1u) * sy + ix,
+      iz * sz + iy * sy + ix,
+      iz * sz + iy * sy + (ix - 1u),
       !solid0, cell
     );
   }
@@ -1123,7 +1390,9 @@ fn clampIndirect() {
 `;
 
 export class GPUClipmapTerrain {
-  constructor(renderer, scene, material) {
+  constructor(renderer, scene, material, crystals) {
+    this.crystals = crystals;
+    this._crystalTable = new Float32Array(CRYSTAL_TABLE.SIZE);
     this.renderer = renderer;
     this.backend = renderer.backend;
     this.device = this.backend.device;
@@ -1134,7 +1403,8 @@ export class GPUClipmapTerrain {
 
     // Shared scratch GPU buffers (reused across all clipmap rings, ~130 MB)
     this.paramsBuf = this.device.createBuffer({ size: 48, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
-    this.colsBuf = this.device.createBuffer({ size: totalCols * 272, usage: GPUBufferUsage.STORAGE });
+    this.crystalBuf = this.device.createBuffer({ size: this._crystalTable.byteLength, usage: GPUBufferUsage.UNIFORM | GPUBufferUsage.COPY_DST });
+    this.colsBuf = this.device.createBuffer({ size: totalCols * 336 /* ColData */, usage: GPUBufferUsage.STORAGE });
     this.densityABuf = this.device.createBuffer({ size: totalVoxels * 4, usage: GPUBufferUsage.STORAGE });
     this.densityBBuf = this.device.createBuffer({ size: totalVoxels * 4, usage: GPUBufferUsage.STORAGE });
     this.cellVertsBuf = this.device.createBuffer({ size: totalVoxels * 16, usage: GPUBufferUsage.STORAGE });
@@ -1159,6 +1429,7 @@ export class GPUClipmapTerrain {
         { binding: 6, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 7, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
         { binding: 8, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'storage' } },
+        { binding: 9, visibility: GPUShaderStage.COMPUTE, buffer: { type: 'uniform' } },
       ],
     });
     const pipeLayout = this.device.createPipelineLayout({ bindGroupLayouts: [bindLayout] });
@@ -1201,6 +1472,7 @@ export class GPUClipmapTerrain {
           { binding: 6, resource: { buffer: colGpuBuf } },
           { binding: 7, resource: { buffer: indGpuBuf } },
           { binding: 8, resource: { buffer: this.groundedBuf } },
+          { binding: 9, resource: { buffer: this.crystalBuf } },
         ],
       });
 
@@ -1254,6 +1526,9 @@ export class GPUClipmapTerrain {
     f32[3] = 0;
     u32[4] = g; u32[5] = gy; u32[6] = g; u32[7] = maxVerts;
     this.device.queue.writeBuffer(this.paramsBuf, 0, this._pData);
+    // The coarser rings are too far away for their crystals to be seen
+    fillCrystalTable(this._crystalTable, ring.index < 2 ? this.crystals : [], centerX, centerZ);
+    this.device.queue.writeBuffer(this.crystalBuf, 0, this._crystalTable);
 
     const cells = [Math.ceil(g / 4), Math.ceil(gy / 4), Math.ceil(g / 4)];
     const columns = [Math.ceil(g / 8), Math.ceil(g / 8), 1];
