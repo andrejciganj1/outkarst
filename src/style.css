@@ -424,7 +424,7 @@ kbd {
   display: none !important;
 }
 
-/* A new ability: the world stays visible behind it, standing still */
+/* Explains a new ability or danger: the world stays visible behind it, standing still */
 #ability-card {
   position: fixed;
   top: 50%;
@@ -443,6 +443,10 @@ kbd {
 
 #ability-card .eyebrow {
   color: #bd97ff;
+}
+
+#ability-card .eyebrow.danger {
+  color: #ff6a4a;
 }
 
 #ability-card h2 {

@@ -104,9 +104,7 @@ const btnSavePause = document.getElementById('btn-save-pause');
 const btnLoadPause = document.getElementById('btn-load-pause');
 const btnLoadCaught = document.getElementById('btn-load-caught');
 
-const abilityCard = new AbilityCard(document.getElementById('ability-card'));
-
-// Game state: 'TITLE' | 'PLAYING' | 'CARD' (reading about a new ability) | 'PAUSED' | 'CAUGHT' | 'VICTORY'
+// Game state: 'TITLE' | 'PLAYING' | 'CARD' (reading an explanation) | 'PAUSED' | 'CAUGHT' | 'VICTORY'
 let gameState = 'TITLE';
 let runTime = 0;
 let lastAutoSavePos = new THREE.Vector3(0, 0, 9999);
@@ -161,6 +159,7 @@ function parseDebugSpawnParams() {
   };
 }
 const DEBUG_SPAWN = parseDebugSpawnParams();
+const abilityCard = new AbilityCard(document.getElementById('ability-card'), () => (DEBUG_SPAWN ? null : window.localStorage));
 
 // Chrome rejects the request for about a second after Esc; clicking the canvas asks again (see mousedown)
 function lockPointer() {
@@ -314,15 +313,20 @@ function startOrResumeGame(isFreshReset = false) {
 }
 
 let viewAtCard = null;
-function openAbilityCard(ability) {
+function openCard(name) {
   if (gameState !== 'PLAYING') return; // Caught in this very frame
   const { x, y, z } = player.position;
-  abilityCard.open(ability, softGround(x, y, z));
+  abilityCard.open(name, softGround(x, y, z));
   viewAtCard = [player.yaw, player.pitch];
   gameState = 'CARD';
 }
 
-function dismissAbilityCard() {
+// For what is explained only the first time
+function openCardOnce(name) {
+  if (!abilityCard.seen.has(name)) openCard(name);
+}
+
+function dismissCard() {
   if (!abilityCard.dismiss()) return;
   [player.yaw, player.pitch] = viewAtCard; // The mouse moved unseen while reading
   gameState = 'PLAYING';
@@ -451,7 +455,7 @@ function tryDisableTower() {
 
 // Left-click while pointer-locked disables a nearby Laser Tower core, or fires the Grappling Hook!
 window.addEventListener('mousedown', (e) => {
-  if (gameState === 'CARD' && e.button === 0) return dismissAbilityCard();
+  if (gameState === 'CARD' && e.button === 0) return dismissCard();
   if (gameState !== 'PLAYING') return;
   if (document.pointerLockElement === null) {
     lockPointer();
@@ -539,7 +543,7 @@ window.addEventListener('keydown', (e) => {
   }
   if (e.code === 'KeyB' && !e.repeat && gameState === 'PLAYING') returnKey = true;
   if (e.code === 'KeyE' && !e.repeat) {
-    if (gameState === 'CARD') dismissAbilityCard();
+    if (gameState === 'CARD') dismissCard();
     else tryDisableTower();
   }
   if (e.code === 'KeyQ' && !e.repeat && (gameState === 'PLAYING' || gameState === 'PAUSED')) {
@@ -729,6 +733,9 @@ function animate(frameTime = performance.now()) {
       onLaserHitPlayer: () => triggerCaught('STRUCK BY SENTINEL LASER'),
     });
 
+    if (watcher.isExposed) openCardOnce('arbiter');
+    if (laserTowers.activeChargeLevel > 0) openCardOnce('tower');
+
     if (player.wallRefused) {
       player.wallRefused = false;
       if (saveToast.classList.contains('hidden')) showSaveToast(`CLIMBING NEEDS ${MANA_FOR_CLIMBING} MANA · YOU HAVE ${mana.count}`);
@@ -736,8 +743,9 @@ function animate(frameTime = performance.now()) {
     updateReturn(dt);
     mana.update(dt, elapsed, (count) => {
       audio.playMana();
-      if (count === MANA_FOR_CLIMBING) return openAbilityCard('climb');
-      if (count === MANA_FOR_HOOK) return openAbilityCard('hook');
+      if (count === 1 && !abilityCard.seen.has('mana')) return openCard('mana');
+      if (count === MANA_FOR_CLIMBING) return openCard('climb');
+      if (count === MANA_FOR_HOOK) return openCard('hook');
       showSaveToast(count < MANA_FOR_FULL ? `MANA ${count} / ${MANA_FOR_FULL} · STAMINA RAISED` : count === MANA_FOR_FULL ? 'FULL STAMINA' : 'STAMINA RESTORED');
     });
 
