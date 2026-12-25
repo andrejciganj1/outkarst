@@ -102,11 +102,11 @@ export class Bolts {
   }
 
   // owner: the tower it comes from, whose own walls do not stop it. turnRate: radians per second, for homing shards;
-  // coast: seconds before it starts to turn
-  launch({ from, dir, speed, life, owner, turnRate = 0, coast = 0 }) {
+  // bendRate: the same until it has come round to the player, which sets how far it swings out; coast: seconds before it starts to turn
+  launch({ from, dir, speed, life, owner, turnRate = 0, bendRate = turnRate, coast = 0 }) {
     if (this.list.length >= MAX_BOLTS) return null;
     const bolt = {
-      pos: from.clone(), prev: from.clone(), dir: dir.clone().normalize(), speed, life, owner, turnRate, coast, trail: [], trailTimer: 0, aimed: false,
+      pos: from.clone(), prev: from.clone(), dir: dir.clone().normalize(), speed, life, owner, turnRate, bendRate, coast, trail: [], trailTimer: 0, aimed: false,
       homing: turnRate > 0, unseen: 0, nextLook: 0, clear: 0, closest: Infinity, flash: 0,
     };
     // A straight one flies towards something that does not move, so that only needs finding once
@@ -157,9 +157,9 @@ export class Bolts {
     }
     const angle = bolt.dir.angleTo(_want);
     if (angle < 1e-4) return;
-    const grip = bolt.aimed ? COMMIT_TURN + (1 - COMMIT_TURN) * Math.min(1, distance / COMMIT_RANGE) : 1;
+    const rate = bolt.aimed ? bolt.turnRate * (COMMIT_TURN + (1 - COMMIT_TURN) * Math.min(1, distance / COMMIT_RANGE)) : bolt.bendRate;
     _axis.crossVectors(bolt.dir, _want).normalize();
-    bolt.dir.applyAxisAngle(_axis, Math.min(angle, bolt.turnRate * grip * dt)).normalize();
+    bolt.dir.applyAxisAngle(_axis, Math.min(angle, rate * dt)).normalize();
   }
 
   // target: the player's head. Returns the distance to the nearest shard that is after the player, or Infinity

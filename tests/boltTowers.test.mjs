@@ -54,12 +54,14 @@ test('changing direction every second makes the bolts of a hydra miss', () => {
 
 test('shards start out away from the player, then come round to them', () => {
   const start = new Map(), closest = new Map();
+  let widest = 0;
   duel('spire', {
     seconds: 9,
     move: ({ position }, t, { bolts }) => {
       for (const bolt of bolts.list.filter((b) => b.homing)) {
         const angle = bolt.dir.angleTo(position.clone().sub(bolt.pos));
         if (!start.has(bolt)) start.set(bolt, angle);
+        widest = Math.max(widest, Math.abs(bolt.pos.z - position.z)); // The player is straight along x from the tower
         closest.set(bolt, Math.min(closest.get(bolt) ?? Infinity, angle));
       }
     },
@@ -67,6 +69,7 @@ test('shards start out away from the player, then come round to them', () => {
   assert.equal(start.size, 3);
   for (const angle of start.values()) assert.ok(angle > 1, `starts ${angle.toFixed(2)} rad off the player`);
   for (const angle of closest.values()) assert.ok(angle < 0.1, `only comes within ${angle.toFixed(2)} rad`);
+  assert.ok(widest > 30 && widest < 65, `swings out ${widest.toFixed(0)}m`);
 });
 
 test('turning round when a shard is near makes it miss, at a walk too', () => {
