@@ -13,11 +13,17 @@ const PASS_RADIUS = 11; // A miss closer than this is heard
 const FLASH_TIME = 0.28;
 const LOSE_SIGHT_TIME = 0.5; // A shard that cannot see its target this long flies on straight
 const SIGHT_INTERVAL = 0.12;
+const COMMIT_RANGE = 75; // Metres from the player at which a shard starts to lose its grip, so that a late dodge works
+const COMMIT_TURN = 0.1; // How much of its turning is left right in front of the player
+const TRAIL_STEP = 0.12; // Seconds between the points of a trail
+const TRAIL_POINTS = 36; // Over four seconds: the whole bend
+const MAX_TRAIL = 12 * TRAIL_POINTS;
 const _forward = new THREE.Vector3(0, 0, 1);
 const _want = new THREE.Vector3();
 const _axis = new THREE.Vector3();
 const _to = new THREE.Vector3();
 const _q = new THREE.Quaternion();
+const _q2 = new THREE.Quaternion();
 const _pos = new THREE.Vector3();
 const _scale = new THREE.Vector3();
 const _matrix = new THREE.Matrix4();
@@ -26,6 +32,13 @@ function tailMaterial() {
   const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
   material.colorNode = vec3(0.48, 1, 0.045);
   material.opacityNode = pow(attribute('along', 'float'), 2).mul(0.75);
+  return material;
+}
+
+function trailMaterial() {
+  const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
+  material.colorNode = vec3(0.48, 1, 0.045);
+  material.opacity = 0.5;
   return material;
 }
 
@@ -61,10 +74,10 @@ export class Bolts {
     this.list = [];
     this._ray = new THREE.Raycaster();
 
-    const instanced = (geometry, material) => {
-      const mesh = new THREE.InstancedMesh(geometry, material, MAX_BOLTS);
+    const instanced = (geometry, material, max = MAX_BOLTS) => {
+      const mesh = new THREE.InstancedMesh(geometry, material, max);
       mesh.frustumCulled = false;
-      mesh.count = 0;
+      mesh.instanceMatrix.array.fill(0); // Unused ones have no size
       mesh.visible = false;
       scene.add(mesh);
       return mesh;
@@ -74,6 +87,9 @@ export class Bolts {
     this.bodies = instanced(body, addHaze(new THREE.MeshBasicNodeMaterial({ color: 0xf0ffd0, fog: false })));
     this.shards = instanced(shardGeometry(), shardMaterial);
     this.tails = instanced(tailGeometry(), tailMaterial());
+    const piece = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true);
+    piece.rotateX(Math.PI / 2);
+    this.trails = instanced(piece, trailMaterial(), MAX_TRAIL); // The path of each shard, so that one sees it turn
     const map = createGlowTexture();
     this.glows = Array.from({ length: MAX_BOLTS }, () => {
       const glow = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -85,11 +101,12 @@ export class Bolts {
     });
   }
 
-  // owner: the tower it comes from, whose own walls do not stop it. turnRate: radians per second, for homing shards
-  launch({ from, dir, speed, life, owner, turnRate = 0 }) {
+  // owner: the tower it comes from, whose own walls do not stop it. turnRate: radians per second, for homing shards;
+  // coast: seconds before it starts to turn
+  launch({ from, dir, speed, life, owner, turnRate = 0, coast = 0 }) {
     if (this.list.length >= MAX_BOLTS) return null;
     const bolt = {
-      pos: from.clone(), prev: from.clone(), dir: dir.clone().normalize(), speed, life, owner, turnRate,
+      pos: from.clone(), prev: from.clone(), dir: dir.clone().normalize(), speed, life, owner, turnRate, coast, trail: [], trailTimer: 0, aimed: false,
       homing: turnRate > 0, unseen: 0, nextLook: 0, clear: 0, closest: Infinity, flash: 0,
     };
     // A straight one flies towards something that does not move, so that only needs finding once
@@ -127,15 +144,22 @@ export class Bolts {
     _want.subVectors(target, bolt.pos);
     const distance = _want.length();
     _want.divideScalar(distance || 1);
+    const facing = _want.dot(bolt.dir);
+    if (facing > 0.9) bolt.aimed = true; // Has come round to the player since the launch
     // Out of sight, or it has flown past: it does not come round again
-    if (bolt.unseen > LOSE_SIGHT_TIME || (distance < 60 && _want.dot(bolt.dir) < 0.2) || bolt.owner?.disabled) {
+    if (bolt.unseen > LOSE_SIGHT_TIME || (bolt.aimed && distance < 60 && facing < 0.2) || bolt.owner?.disabled) {
       bolt.homing = false;
+      return;
+    }
+    if (bolt.coast > 0) {
+      bolt.coast -= dt;
       return;
     }
     const angle = bolt.dir.angleTo(_want);
     if (angle < 1e-4) return;
+    const grip = bolt.aimed ? COMMIT_TURN + (1 - COMMIT_TURN) * Math.min(1, distance / COMMIT_RANGE) : 1;
     _axis.crossVectors(bolt.dir, _want).normalize();
-    bolt.dir.applyAxisAngle(_axis, Math.min(angle, bolt.turnRate * dt)).normalize();
+    bolt.dir.applyAxisAngle(_axis, Math.min(angle, bolt.turnRate * grip * dt)).normalize();
   }
 
   // target: the player's head. Returns the distance to the nearest shard that is after the player, or Infinity
@@ -163,6 +187,11 @@ export class Bolts {
       bolt.prev.copy(bolt.pos);
       bolt.pos.addScaledVector(bolt.dir, step);
       bolt.life -= dt;
+      if (bolt.turnRate > 0 && (bolt.trailTimer -= dt) <= 0) {
+        bolt.trailTimer = TRAIL_STEP;
+        bolt.trail.unshift(bolt.pos.clone());
+        bolt.trail.length = Math.min(bolt.trail.length, TRAIL_POINTS);
+      }
 
       const distance = segmentDistance(target, bolt.prev, bolt.pos);
       if (distance < HIT_RADIUS) {
@@ -188,7 +217,7 @@ export class Bolts {
   }
 
   _draw(eye) {
-    let bodies = 0, shards = 0, tails = 0;
+    let bodies = 0, shards = 0, tails = 0, trails = 0;
     this.glows.forEach((glow, i) => {
       const bolt = this.list[i];
       glow.visible = Boolean(bolt);
@@ -203,17 +232,28 @@ export class Bolts {
       }
       _q.setFromUnitVectors(_forward, bolt.dir);
       // Still a visible point from far away, and no white-out when one passes right in front of the eyes
-      glow.scale.setScalar(Math.max(bolt.turnRate ? 2.6 : 3.4, away * 0.014));
+      glow.scale.setScalar(Math.max(bolt.turnRate ? 3 : 3.4, away * (bolt.turnRate ? 0.03 : 0.014)));
       glow.material.opacity = Math.min(1, Math.max(0, (away - 1.5) / 6)) * 0.9;
       if (bolt.turnRate) {
         this.shards.setMatrixAt(shards++, _matrix.compose(bolt.pos, _q, _scale.set(1, 1, 1)));
-        glow.position.addScaledVector(bolt.dir, -2);
+        glow.position.addScaledVector(_pos.subVectors(eye, bolt.pos).normalize(), Math.min(4, away / 2)); // In front of the shard, which would hide it on its way here
       } else this.bodies.setMatrixAt(bodies++, _matrix.compose(bolt.pos, _q, _scale.set(1, 1, 1)));
-      const length = bolt.turnRate ? 15 : 9;
+      const length = bolt.turnRate ? 5 : 9;
+      let front = bolt.pos;
+      bolt.trail.forEach((point, n) => {
+        const span = _axis.subVectors(front, point).length();
+        if (trails < MAX_TRAIL && span > 0.01) {
+          const width = Math.max(0.35, away * 0.0032) * (1 - n / TRAIL_POINTS);
+          _q2.setFromUnitVectors(_forward, _axis.divideScalar(span));
+          this.trails.setMatrixAt(trails++, _matrix.compose(_pos.addVectors(front, point).multiplyScalar(0.5), _q2, _scale.set(width, width, span)));
+        }
+        front = point;
+      });
       this.tails.setMatrixAt(tails++, _matrix.compose(_pos.copy(bolt.pos).addScaledVector(bolt.dir, -1.4), _q, _scale.set(0.5, 0.5, length)));
     });
-    for (const [mesh, count] of [[this.bodies, bodies], [this.shards, shards], [this.tails, tails]]) {
-      mesh.count = count;
+    for (const [mesh, count] of [[this.bodies, bodies], [this.shards, shards], [this.tails, tails], [this.trails, trails]]) {
+      // Not mesh.count: three r170 builds the shader for the count it first sees, and later ones would stay invisible
+      mesh.instanceMatrix.array.fill(0, count * 16);
       mesh.visible = count > 0;
       if (count > 0) mesh.instanceMatrix.needsUpdate = true;
     }

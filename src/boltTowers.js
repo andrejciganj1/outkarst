@@ -8,10 +8,10 @@ import { findTopSurfaceY } from './volumetricWorld.js';
 
 // Two kinds of tower whose shots take time to arrive, both lit in lime where laser towers are red.
 // Hydra: three heads take turns to spit straight bolts at where the player is going. Change direction, or take cover.
-// Broken spire: shards circle a needle in pieces; a few at a time come after the player and turn slowly. Break their
+// Broken spire: shards circle a needle in pieces; a few at a time shoot out sideways, then bend round to the player. Break their
 // line of sight, or turn sharply when they are close.
 export const HYDRA = { range: 600, charge: 1.1, shots: 6, interval: 0.36, cooldown: 2.4, speed: 110 };
-export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 5, speed: 46, turnRate: 1.2, life: 17 };
+export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 5, speed: 46, turnRate: 0.8, coast: 0.6, life: 17 };
 const FORGET_TIME = 0.5; // Out of sight this long, and a tower stops charging
 const BLIND_RANGE = 38; // Nearer than this it cannot aim: the foot of the ramp is 36m out, and the way up must not be a death trap
 const DECK_RANGE = 14; // The whole deck, and the landing in front of it
@@ -234,12 +234,14 @@ export class BoltTowerManager {
     return t.shards[this._nextShard(t)].mesh.getWorldPosition(out);
   }
 
-  // The ready shard that is nearest to the player, so that none flies through the needle
+  // The ready shard that points most to one side as seen by the player, left and right in turn: none starts out towards
+  // the player, so one sees each of them come round
   _nextShard(t) {
-    let best = 0, least = Infinity;
-    for (const { mesh, i, grown } of t.shards) {
-      const d = mesh.getWorldPosition(_p).distanceToSquared(t.lastSeen) + (grown < 1 ? 1e9 : 0);
-      if (d < least) { least = d; best = i; }
+    const px = t.lastSeen.x - t.x, pz = t.lastSeen.z - t.z, side = t.fired % 2 ? 1 : -1;
+    let best = 0, most = -Infinity;
+    for (const { mesh: { position: p }, i, grown } of t.shards) {
+      const across = (side * (p.x * pz - p.z * px)) / (Math.hypot(px, pz) * Math.hypot(p.x, p.z) || 1) - (grown < 1 ? 10 : 0);
+      if (across > most) { most = across; best = i; }
     }
     return best;
   }
@@ -260,9 +262,9 @@ export class BoltTowerManager {
     } else {
       const shard = t.shards[this._nextShard(t)];
       shard.grown = 0;
-      _aim.sub(from).normalize();
-      _aim.y += 0.25; // Rises first, then bends down
-      this.bolts.launch({ from, dir: _aim, speed: rules.speed, life: rules.life, turnRate: rules.turnRate, owner: t });
+      _aim.copy(shard.mesh.position).setY(0).normalize(); // Straight out from the needle, and up
+      _aim.y = 0.55;
+      this.bolts.launch({ from, dir: _aim, speed: rules.speed, life: rules.life, turnRate: rules.turnRate, coast: rules.coast, owner: t });
     }
     t.fired++;
     callbacks?.onFire?.(t.kind, from.distanceTo(player.position));
@@ -338,12 +340,8 @@ export class BoltTowerManager {
         if (t.posed) s.mesh.position.lerp(_p, t.disabled ? 1 - Math.exp(-dt * 3) : 1);
         else s.mesh.position.copy(_p);
         s.mesh.scale.setScalar(Math.max(0.001, s.grown));
-        _look.set(Math.cos(a), t.disabled ? 0 : 0.35, Math.sin(a)).normalize();
+        _look.set(Math.cos(a), t.disabled ? 0 : 0.35 + 0.2 * charge, Math.sin(a)).normalize();
         _back.setFromUnitVectors(_z, _look);
-        if (aiming) {
-          _look.copy(t.lastSeen).sub(t.group.position).sub(s.mesh.position).normalize();
-          _back.slerp(_turn.setFromUnitVectors(_z, _look), charge);
-        }
         s.mesh.quaternion.slerp(_back, t.posed ? 1 - Math.exp(-dt * 8) : 1);
       }
     }

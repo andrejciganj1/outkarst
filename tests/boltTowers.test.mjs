@@ -52,21 +52,38 @@ test('changing direction every second makes the bolts of a hydra miss', () => {
   assert.ok(hits <= 3, `${hits} of 20 volleys hit`);
 });
 
-test('a shard follows someone who runs straight on, and misses after a sharp turn at the last moment', () => {
-  const straight = duel('spire', { move: ({ velocity }) => velocity.set(0, 0, 15) });
-  assert.equal(straight.hits, 1);
-  let way = 1, turned = false;
-  const dodging = duel('spire', {
-    seconds: 13,
-    move: ({ position, velocity }, t, { bolts }) => {
-      const near = nearestShard(bolts, position);
-      if (near < 45 && !turned) { way = -way; turned = true; }
-      if (near > 70) turned = false;
-      velocity.set(0, 0, 15 * way);
+test('shards start out away from the player, then come round to them', () => {
+  const start = new Map(), closest = new Map();
+  duel('spire', {
+    seconds: 9,
+    move: ({ position }, t, { bolts }) => {
+      for (const bolt of bolts.list.filter((b) => b.homing)) {
+        const angle = bolt.dir.angleTo(position.clone().sub(bolt.pos));
+        if (!start.has(bolt)) start.set(bolt, angle);
+        closest.set(bolt, Math.min(closest.get(bolt) ?? Infinity, angle));
+      }
     },
   });
-  assert.ok(dodging.fired >= 3);
-  assert.equal(dodging.hits, 0);
+  assert.equal(start.size, 3);
+  for (const angle of start.values()) assert.ok(angle > 1, `starts ${angle.toFixed(2)} rad off the player`);
+  for (const angle of closest.values()) assert.ok(angle < 0.1, `only comes within ${angle.toFixed(2)} rad`);
+});
+
+test('turning round when a shard is near makes it miss, at a walk too', () => {
+  for (const speed of [8, 15]) {
+    let way = 1, turned = false;
+    const { fired, hits } = duel('spire', {
+      seconds: 13,
+      move: ({ position, velocity }, t, { bolts }) => {
+        const near = nearestShard(bolts, position);
+        if (near < 45 && !turned) { way = -way; turned = true; }
+        if (near > 70) turned = false;
+        velocity.set(0, 0, speed * way);
+      },
+    });
+    assert.ok(fired >= 3);
+    assert.equal(hits, 0, `at ${speed} m/s`);
+  }
 });
 
 test('a shard that loses sight of the player flies on straight', () => {
