@@ -95,6 +95,22 @@ test('disabling a tower stops it and its shards, and is saved', () => {
   assert.equal(manager.bolts.list.length, 0);
 });
 
+// Regression: a hydra shot people on its own ramp, so it could hardly be disabled
+test('a tower does not shoot at someone on its ramp, and is disabled from anywhere on the deck', () => {
+  for (const kind of ['hydra', 'spire']) {
+    const { fired, manager, tower, player } = duel(kind, { move: ({ position }, t) => { if (t < 0.5) position.x = 140 - 36; } });
+    assert.equal(fired, 0, kind);
+    for (const [x, z] of [[7, 7], [-7, 7], [7, -7], [0, 7]]) {
+      player.position.set(tower.x + x, tower.platformY - 0.9, tower.z + z);
+      manager.update(DT, 20, player);
+      assert.equal(manager.nearbyDisableTower, tower, `${kind} at ${x},${z}`);
+    }
+    player.position.set(tower.x - 11, tower.y + 2, tower.z + 9);
+    manager.update(DT, 20, player);
+    assert.equal(manager.nearbyDisableTower, null, `${kind} from the ground`);
+  }
+});
+
 test('towers have their own ids and keep clear of each other and of mana', () => {
   const { towers } = new LaserTowerManager(new THREE.Scene(), { registerExtraSolids() {} });
   const all = [...towers, ...BOLT_TOWERS];

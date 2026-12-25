@@ -97,6 +97,7 @@ const caughtStats = document.getElementById('caught-stats');
 const victoryStats = document.getElementById('victory-stats');
 const saveToast = document.getElementById('save-toast');
 const interactPrompt = document.getElementById('interact-prompt');
+const climbPrompt = document.getElementById('climb-prompt');
 const boostBadge = document.getElementById('boost-badge');
 const crosshairEl = document.getElementById('crosshair');
 
@@ -659,7 +660,11 @@ function updateHUD() {
   }
 
   // Tower disable interaction prompt & Speed Surge countdown
-  interactPrompt.classList.toggle('hidden', !(laserTowers.nearbyDisableTower || boltTowers.nearbyDisableTower));
+  const canDisable = laserTowers.nearbyDisableTower || boltTowers.nearbyDisableTower;
+  const atFoot = !canDisable && [...laserTowers.towers, ...boltTowers.towers].some((t) => !t.disabled
+    && Math.hypot(player.position.x - t.x, player.position.z - t.z) < 42 && Math.abs(player.position.y - t.y) < 30);
+  interactPrompt.classList.toggle('hidden', !canDisable);
+  climbPrompt.classList.toggle('hidden', !atFoot);
   if (player.speedBoostTimer > 0) {
     boostBadge.textContent = `SPEED SURGE · ${player.speedBoostTimer.toFixed(1)}s`;
     boostBadge.classList.remove('hidden');

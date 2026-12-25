@@ -13,6 +13,8 @@ import { findTopSurfaceY } from './volumetricWorld.js';
 export const HYDRA = { range: 600, charge: 1.1, shots: 6, interval: 0.36, cooldown: 2.4, speed: 110 };
 export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 5, speed: 46, turnRate: 1.2, life: 17 };
 const FORGET_TIME = 0.5; // Out of sight this long, and a tower stops charging
+const BLIND_RANGE = 38; // Nearer than this it cannot aim: the foot of the ramp is 36m out, and the way up must not be a death trap
+const DECK_RANGE = 14; // The whole deck, and the landing in front of it
 const LIVE_RANGE = 1500; // Beyond this it holds still
 const DRAW_RANGE = 3600;
 
@@ -266,14 +268,14 @@ export class BoltTowerManager {
     callbacks?.onFire?.(t.kind, from.distanceTo(player.position));
   }
 
-  _think(t, i, dt, player, head, distance, onTower, callbacks) {
+  _think(t, i, dt, player, head, distance, tooClose, callbacks) {
     const { rules } = t;
     t.timer += dt;
     if (t.state === 'COOLDOWN') {
       if (t.timer >= rules.cooldown) this._enter(t, 'IDLE');
       return;
     }
-    const near = distance <= rules.range + (t.state === 'IDLE' ? 0 : 60) && !onTower;
+    const near = distance <= rules.range + (t.state === 'IDLE' ? 0 : 60) && !tooClose;
     if (t.state === 'IDLE' && (!near || ((this._tick + i) & 3) !== 0)) return;
     // The heads look in turn: what hides the player from one may not hide them from another
     const source = t.kind === 'hydra' ? t.heads[(this._tick >> 2) % 3].head.getWorldPosition(V(0, 0, 0)) : t.emitterPos;
@@ -393,18 +395,18 @@ export class BoltTowerManager {
       t.group.visible = distance < DRAW_RANGE;
       if (!t.group.visible) return;
 
-      const onTower = distance < 16 && player.position.y > t.y + 3;
+      const tooClose = distance < BLIND_RANGE;
       if (distance < LIVE_RANGE || !t.posed) this._pose(t, i, dt, elapsed);
       if (t.disabled) return;
-      if (distance < 9.5 && player.position.y >= t.platformY - 2.5) this.nearbyDisableTower = t;
-      this._think(t, i, dt, player, head, distance, onTower, callbacks);
+      if (distance < DECK_RANGE && player.position.y >= t.platformY - 2.5) this.nearbyDisableTower = t;
+      this._think(t, i, dt, player, head, distance, tooClose, callbacks);
       if (t.state === 'CHARGING') {
         this.activeChargeLevel = Math.max(this.activeChargeLevel, Math.min(1, t.timer / t.rules.charge));
         if (t.timer >= t.rules.charge) this._enter(t, 'FIRING');
       }
       if (t.state === 'FIRING') {
         this.activeChargeLevel = Math.max(this.activeChargeLevel, 0.6);
-        if (onTower) this._enter(t, 'COOLDOWN');
+        if (tooClose) this._enter(t, 'COOLDOWN');
         else if (t.timer >= t.fired * t.rules.interval) {
           this._fire(t, player, callbacks);
           if (t.fired >= t.rules.shots) this._enter(t, 'COOLDOWN');
