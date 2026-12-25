@@ -52,21 +52,41 @@ test('changing direction every second makes the bolts of a hydra miss', () => {
   assert.ok(hits <= 3, `${hits} of 20 volleys hit`);
 });
 
-test('a shard follows someone who runs straight on, and misses after a sharp turn at the last moment', () => {
-  const straight = duel('spire', { move: ({ velocity }) => velocity.set(0, 0, 15) });
-  assert.equal(straight.hits, 1);
-  let way = 1, turned = false;
-  const dodging = duel('spire', {
-    seconds: 13,
-    move: ({ position, velocity }, t, { bolts }) => {
-      const near = nearestShard(bolts, position);
-      if (near < 45 && !turned) { way = -way; turned = true; }
-      if (near > 70) turned = false;
-      velocity.set(0, 0, 15 * way);
+test('shards start out away from the player, then come round to them', () => {
+  const start = new Map(), closest = new Map();
+  let widest = 0;
+  duel('spire', {
+    seconds: 9,
+    move: ({ position }, t, { bolts }) => {
+      for (const bolt of bolts.list.filter((b) => b.homing)) {
+        const angle = bolt.dir.angleTo(position.clone().sub(bolt.pos));
+        if (!start.has(bolt)) start.set(bolt, angle);
+        widest = Math.max(widest, Math.abs(bolt.pos.z - position.z)); // The player is straight along x from the tower
+        closest.set(bolt, Math.min(closest.get(bolt) ?? Infinity, angle));
+      }
     },
   });
-  assert.ok(dodging.fired >= 3);
-  assert.equal(dodging.hits, 0);
+  assert.equal(start.size, 3);
+  for (const angle of start.values()) assert.ok(angle > 1, `starts ${angle.toFixed(2)} rad off the player`);
+  for (const angle of closest.values()) assert.ok(angle < 0.1, `only comes within ${angle.toFixed(2)} rad`);
+  assert.ok(widest > 30 && widest < 65, `swings out ${widest.toFixed(0)}m`);
+});
+
+test('turning round when a shard is near makes it miss, at a walk too', () => {
+  for (const speed of [8, 15]) {
+    let way = 1, turned = false;
+    const { fired, hits } = duel('spire', {
+      seconds: 13,
+      move: ({ position, velocity }, t, { bolts }) => {
+        const near = nearestShard(bolts, position);
+        if (near < 45 && !turned) { way = -way; turned = true; }
+        if (near > 70) turned = false;
+        velocity.set(0, 0, speed * way);
+      },
+    });
+    assert.ok(fired >= 3);
+    assert.equal(hits, 0, `at ${speed} m/s`);
+  }
 });
 
 test('a shard that loses sight of the player flies on straight', () => {
@@ -93,6 +113,22 @@ test('disabling a tower stops it and its shards, and is saved', () => {
   manager.loadSaveState(['t0', 'q']); // Saves hold the laser towers in the same list
   assert.ok(tower.disabled);
   assert.equal(manager.bolts.list.length, 0);
+});
+
+// Regression: a hydra shot people on its own ramp, so it could hardly be disabled
+test('a tower does not shoot at someone on its ramp, and is disabled from anywhere on the deck', () => {
+  for (const kind of ['hydra', 'spire']) {
+    const { fired, manager, tower, player } = duel(kind, { move: ({ position }, t) => { if (t < 0.5) position.x = 140 - 36; } });
+    assert.equal(fired, 0, kind);
+    for (const [x, z] of [[7, 7], [-7, 7], [7, -7], [0, 7]]) {
+      player.position.set(tower.x + x, tower.platformY - 0.9, tower.z + z);
+      manager.update(DT, 20, player);
+      assert.equal(manager.nearbyDisableTower, tower, `${kind} at ${x},${z}`);
+    }
+    player.position.set(tower.x - 11, tower.y + 2, tower.z + 9);
+    manager.update(DT, 20, player);
+    assert.equal(manager.nearbyDisableTower, null, `${kind} from the ground`);
+  }
 });
 
 test('towers have their own ids and keep clear of each other and of mana', () => {
