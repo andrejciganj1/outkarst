@@ -4,7 +4,7 @@ Guide for AI coding agents working in this repository.
 
 ## Project Overview
 
-**OUTKARST** is a 100% client-side Three.js + Vite first-person 3D stealth & exploration game (no backend, no external texture/audio assets — everything is procedural).
+**OUTKARST** is a 100% client-side Three.js + Vite first-person 3D stealth & exploration game (no backend, no external texture/audio assets; everything is procedural except the shape of the hands, `src/handShape.js`).
 
 ## Commands
 
@@ -43,6 +43,8 @@ npm run verify   # Live WebGPU check in headless Chrome (~70s): errors, CPU/GPU 
 - `src/terrainMaterial.js` — Terrain look: per-pixel rock relief, cracks and grit, smoothed shading normals, faint cave light. `farDetail` takes over beyond a few hundred metres: rock layers in walls and patches on level ground, also on the horizon mesh (`layeredHorizon`); sand has none. The vertex `color` attribute is not a plain colour but packed numbers: colour, smooth normal, daylight and pulsar, crystal light (written by `emitQuad`, unpacked in the vertex stage). Colour is worked out per vertex (`shadeColor`, kept in `densityA`) and blended: one colour per triangle shows the 5m grid as tiles, and so do colour patterns finer than about 15m. Region colours come from `regionTint`, which exists in both `terrainMath.js` and `gpuTerrain.js`.
 - `src/climbing.js` — Free climbing on terrain (hold `W` at a steep wall): 30m of vertical wall per stamina bar, down to 0.3x the cost on leaning rock and rising to 3x on roofs (`climbCost`), `Space` jumps off, `C` lets go, ledges are pulled onto. Towers are not climbable. `updateHead` keeps the camera about 0.55m from rock while climbing, or it would show the inside of overhangs.
 - `src/picks.js` — The two climbing picks: each is planted at a raycast point on the rock and stays there while the player climbs past; `pace` drives the climbing speed (slow while a pick swings, a pull after each hit), and `onPick` jolts the camera and plays the sound.
+- `src/hands.js` — The hands that hold the picks and the hook, one shape closed around a handle. The arm turns towards an elbow beside the player, and the wrist bends for the rest. Their veins are dark until climbing unlocks, then glow brighter and further up the arm with every mana (`manaLightFor` in `src/mana.js`). `src/handShape.js` is generated: it comes from the MakeHuman base mesh (hm08, CC0), posed and packed into numbers.
+- `src/tools.js` — The shapes of the picks, the launcher and the claw, from the helpers in `src/shapes.js`. `src/surfaces.js` — How skin, leather, steel, rubber and cord look, per pixel from noise (`ToolLight.material({ surface })`). Its relief asks the height at three points: `dFdx` of a height comes out in blocks.
 - `src/player.js` — First-person controller with a short hop, 60m Grappling Hook (LMB, Space vaults; it breaks out of canyon rock and sand, `softGround` and `src/hookSlip.js`, except in the blended borders), sprint/stamina (`maxStamina`, set by the mana collected), Speed Surge buff, flashlight, and substepped mesh collision (swept downward floor raycast + dual-height waist/eye horizontal raycasts + ceiling raycast).
 - `src/hook.js` — How the hook looks: launcher, rope and claw, with a short flight, a bite and a reel-in. Only for show, the pull starts at once.
 - Falls (`player.js`, `HARMLESS_FALL`, `WORST_FALL`, `LIMP_FROM`): cost no health. The strength of a landing (0..1) drives the camera, `#hurt` (`main.js`), `playFall` (`audio.js`) and, from about 28m, a limp of up to 17s that a Speed Surge overrides.
