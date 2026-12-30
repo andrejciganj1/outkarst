@@ -276,6 +276,7 @@ export function buildVolumetricWorld(scene, renderer) {
     terrainMat,
     gpuTerrain,
     collision,
+    crystals: inCaves,
     speedBuffs,
     altar,
     sanctumLight,

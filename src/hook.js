@@ -12,13 +12,15 @@ const SEGMENTS = 40, SIDES = 6;
 const BITS = 18; // Sparks first, then chips of rock
 const SPARKS = 8;
 
+const ROCK = new THREE.Color(0x5d6b7d);
+const _rock = new THREE.Color();
 const _forward = new THREE.Vector3(0, 0, -1);
 const _up = new THREE.Vector3(0, 1, 0);
 
 export const flightTime = (distance) => Math.min(0.12, distance / SHOT_SPEED);
 
 // Braided steel up close, with one bright thread wound around it; further away just a thin line
-function ropeMaterial(uFlash) {
+function ropeMaterial(uFlash, uLevel) {
   const along = attribute('along', 'float'), around = attribute('around', 'float');
   const braid = sin(along.mul(95).add(around.mul(12.566))).mul(sin(along.mul(95).sub(around.mul(12.566)))).abs();
   const near = smoothstep(9, 2, along);
@@ -28,7 +30,7 @@ function ropeMaterial(uFlash) {
   const thread = mix(float(0.42), smoothstep(0.13, 0.07, turn), near);
   const pulse = cos(along.mul(0.55)).mul(0.5).add(0.5).mul(uFlash);
   const material = new THREE.MeshBasicNodeMaterial({ fog: false });
-  material.colorNode = steel.mul(round).add(vec3(0.16, 0.62, 0.8).mul(thread).mul(uFlash.mul(1.6).add(0.75))).add(vec3(0.3, 0.7, 0.85).mul(pulse));
+  material.colorNode = steel.mul(round).mul(uLevel).add(vec3(0.16, 0.62, 0.8).mul(thread).mul(uFlash.mul(1.6).add(0.75))).add(vec3(0.3, 0.7, 0.85).mul(pulse));
   return material;
 }
 
@@ -37,6 +39,7 @@ function part(parent, geometry, material, x, y, z, tilt = 0) {
   mesh.position.set(x, y, z);
   mesh.rotation.x = tilt;
   mesh.frustumCulled = false;
+  mesh.receiveShadow = true;
   parent.add(mesh);
   return mesh;
 }
@@ -44,7 +47,8 @@ function part(parent, geometry, material, x, y, z, tilt = 0) {
 // The grappling hook as the player sees it: a launcher in the hand, a rope and a three-pronged claw.
 // The claw flies out, bites with sparks, shakes the rope, and is reeled back in after letting go.
 export class Hook {
-  constructor(scene) {
+  constructor(scene, light) {
+    this.light = light;
     this.state = 'stowed'; // flying, held, slipping, reeling, stowed
     this.age = 0; // In this state
     this.warmUp = 2; // Drawn at size 0 for the first frames, so that the first shot does not wait for shaders
@@ -65,8 +69,8 @@ export class Hook {
     this.uFlash = uniform(0);
     this._buildRope(scene);
 
-    const steel = new THREE.MeshStandardMaterial({ color: 0xa9b6c4, metalness: 0.35, roughness: 0.4, emissive: 0x2a3a4a, flatShading: true });
-    const dark = new THREE.MeshStandardMaterial({ color: 0x30343d, roughness: 0.7, metalness: 0.3, emissive: 0x0f1218, flatShading: true });
+    const steel = light.material({ color: 0xa9b6c4, metalness: 0.35, roughness: 0.4, emissive: 0x2a3a4a });
+    const dark = light.material({ color: 0x30343d, roughness: 0.7, metalness: 0.3, emissive: 0x0f1218 });
     const band = new THREE.MeshBasicMaterial({ color: 0x7ce8ff });
 
     // Tip at the origin, shaft along +z: it flies along -z
@@ -104,8 +108,8 @@ export class Hook {
 
     this.bits = Array.from({ length: BITS }, () => ({ life: 0, size: 0, position: new THREE.Vector3(), velocity: new THREE.Vector3() }));
     this.bitMesh = new THREE.InstancedMesh(new THREE.TetrahedronGeometry(1), new THREE.MeshBasicMaterial(), BITS);
-    const spark = new THREE.Color(0xffd08a).multiplyScalar(2), rock = new THREE.Color(0x5d6b7d);
-    this.bits.forEach((_, i) => this.bitMesh.setColorAt(i, i < SPARKS ? spark : rock));
+    const spark = new THREE.Color(0xffd08a).multiplyScalar(2);
+    this.bits.forEach((_, i) => this.bitMesh.setColorAt(i, i < SPARKS ? spark : ROCK));
     this.bitMesh.frustumCulled = false;
     scene.add(this.bitMesh);
     this.bitAge = Infinity;
@@ -129,7 +133,7 @@ export class Hook {
     geometry.setAttribute('normal', new THREE.BufferAttribute(new Float32Array(count * 3), 3));
     geometry.setAttribute('along', new THREE.BufferAttribute(new Float32Array(count), 1));
     geometry.setAttribute('around', new THREE.BufferAttribute(around, 1));
-    this.rope = new THREE.Mesh(geometry, ropeMaterial(this.uFlash));
+    this.rope = new THREE.Mesh(geometry, ropeMaterial(this.uFlash, this.light.uLevel));
     this.rope.frustumCulled = false;
     scene.add(this.rope);
   }
@@ -304,13 +308,16 @@ export class Hook {
     const distance = this._hand.distanceTo(this.anchor);
     const size = 1 + distance / 14;
     this._dir.subVectors(this._hand, this.anchor).normalize();
+    const rock = _rock.copy(ROCK).multiply(this.light.level);
     this.bits.forEach((bit, i) => {
       const spark = i < SPARKS;
+      if (!spark) this.bitMesh.setColorAt(i, rock);
       bit.life = spark ? 0.15 + Math.random() * 0.2 : 0.5 + Math.random() * 0.4;
       bit.size = (spark ? 0.014 : 0.025 + Math.random() * 0.04) * size;
       bit.position.copy(this.anchor).addScaledVector(this._dir, 0.1);
       bit.velocity.randomDirection().multiplyScalar(spark ? 9 : 3.5).addScaledVector(this._dir, spark ? 5 : 2.5);
     });
+    this.bitMesh.instanceColor.needsUpdate = true;
   }
 
   _updateBits(dt) {

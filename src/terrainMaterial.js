@@ -1,6 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { burnAt, burnColor } from './burn.js';
-import { crystalColor } from './crystals.js';
+import { CRYSTAL_POWER, crystalColor } from './crystals.js';
 import { addHaze } from './haze.js';
 import { SANCTUM_X, SANCTUM_Z } from './terrainMath.js';
 import { attribute, cameraPosition, cameraViewMatrix, clamp, float, output, positionLocal, positionWorld, select, uniform, varying, vec3, vec4, vertexColor, wgslFn } from 'three/tsl';
@@ -189,8 +189,6 @@ const shadingNormal = wgslFn(/* wgsl */ `
 // Faint light from below and behind, so rock that no lamp reaches still shows its shape
 const CAVE_GLOW = vec3(0.0052, 0.0064, 0.0098);
 const CAVE_GLOW_DIR = vec3(0.48, -0.60, -0.64);
-
-const CRYSTAL_POWER = 3;
 
 const ARBITER_EYE = vec3(SANCTUM_X, 1920, SANCTUM_Z);
 

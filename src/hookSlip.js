@@ -7,7 +7,8 @@ const COLORS = { rock: 0x6b3423, sand: 0xa89880 };
 
 // The hook failing in soft canyon rock or sand: it bites, breaks out with some rubble, and falls back
 export class HookSlip {
-  constructor(scene) {
+  constructor(scene, light) {
+    this.light = light;
     this.time = 0;
     this.point = new THREE.Vector3(); // Where the hook is now
     const geometry = new THREE.TetrahedronGeometry(1, 0);
@@ -26,7 +27,7 @@ export class HookSlip {
   }
 
   start(anchor, from, ground, flight = 0) {
-    this.material.color.set(COLORS[ground]);
+    this.material.color.set(COLORS[ground]).multiply(this.light.level);
     this.time = DURATION + flight; // It has to get there first
     this.point.copy(anchor);
     this._drift.copy(from).sub(anchor);
