@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { mix, positionWorld, vec3 } from 'three/tsl';
+import { mix, positionWorld, uniform, vec3 } from 'three/tsl';
 import { CAVES, cavernAt, sampleColumnContext, sampleWorldDensityWithColumn, tallCavernAt, WORLD_HALF_X } from './terrainMath.js';
 
 // Crystals light the caverns; the tunnels between them stay dark. How much of their light reaches the rock, and how much
@@ -15,6 +15,9 @@ export const crystalColor = () => {
   const t = p.z.smoothstep(1700, 2900).mul(p.z.smoothstep(3800, 4300).oneMinus());
   return mix(vec3(0.10, 1, 0.34), vec3(0.16, 0.46, 1), t);
 };
+
+// How bright the crystals themselves look. The soft glow turns it up: at 1 they are no brighter than the rock they light
+export const crystalBoost = uniform(1);
 
 // The same for the lights of the crystals outside
 export function setCrystalLight(color, z) {

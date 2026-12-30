@@ -12,7 +12,7 @@ import {
 import { GPUClipmapTerrain } from './gpuTerrain.js';
 import { createTerrainMaterial, layeredHorizon } from './terrainMaterial.js';
 import { addHaze } from './haze.js';
-import { caveCrystals, crystalColor, setCrystalLight } from './crystals.js';
+import { caveCrystals, crystalBoost, crystalColor, setCrystalLight } from './crystals.js';
 import { CollisionCache, solidsBetween } from './collision.js';
 import { SpeedSurges } from './surge.js';
 import {
@@ -139,7 +139,7 @@ export function buildVolumetricWorld(scene, renderer) {
     roughness: 0.18,
     flatShading: true,
   });
-  greenCrystalMat.emissiveNode = crystalColor().mul(normalFlat.dot(vec3(0.5, 0.35, 0.75)).mul(0.5).add(0.5).pow(2).mul(0.5).add(0.06)); // Facets differ
+  greenCrystalMat.emissiveNode = crystalColor().mul(crystalBoost).mul(normalFlat.dot(vec3(0.5, 0.35, 0.75)).mul(0.5).add(0.5).pow(2).mul(0.5).add(0.06)); // Facets differ
   const sharedCrystalGeo = new THREE.ConeGeometry(0.95, 4.2, 5);
   const OUTSIDE = 85;
   const CRYSTAL_CLUSTERS = OUTSIDE + inCaves.length;
