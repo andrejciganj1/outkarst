@@ -37,7 +37,7 @@ Traverse stepped shelves, deep canyons, rock spires, giant arches and dunes bene
 | `M` | Toggle Shadow Minimap |
 | `Q` | Quick Save (`localStorage`) |
 | `B` (hold) | Go back to your last mana, until the hook is unlocked |
-| `P` | Save Debug Screenshot with coordinates |
+| `P` | Save Debug Screenshot with coordinates (played locally: into `screenshots/`) |
 | `Esc` | Pause |
 
 ## Local Development
