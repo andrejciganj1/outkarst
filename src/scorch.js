@@ -1,47 +1,46 @@
 import * as THREE from 'three/webgpu';
-import { Fn, If, Loop, max, uniform, uniformArray, vec2, vec3, wgslFn } from 'three/tsl';
+import { attribute, cameraProjectionMatrix, cameraViewMatrix, exp, max, positionLocal, sin, smoothstep, uniform, varying, vec3, vec4 } from 'three/tsl';
 import { Particles } from './burn.js';
 
-// The line that the beam of a Fork burns into the ground: it glows lime, then stays dark for a while and fades. The terrain
-// material draws it. Only for show: walking over it is safe. All Forks share one line of pieces, the oldest reused first.
+// The line that the beam of a Fork burns into the ground: it glows lime, then stays dark for a while and fades. Only for
+// show: walking over it is safe. All Forks share one ribbon of short pieces, the oldest reused first. It is laid over the
+// ground as its own mesh. Not in the terrain material: a loop there made every frame 2 to 3 times slower on an M1 Pro, even
+// with no line to be seen.
 export const SCORCH_LIFE = 10; // Seconds
-const PIECES = 32;
-const PIECE_LENGTH = 2.5;
+const PIECES = 128;
+const PIECE_LENGTH = 1.2;
+const HALF_WIDTH = 1.7;
 const BREAK = 3; // Metres in one frame: the beam slipped over an edge, so the line starts anew
-const MARGIN = 2;
+const PROBE = 0.25; // Metres beside the beam at which the slope of the ground is felt
 const SMOKE_RATE = 15; // Puffs per second, one in three from the ground it left a moment ago
-
-const starts = Array.from({ length: PIECES }, () => new THREE.Vector4(0, -1e5, 0, -1e3)); // w: when the beam was there
-const ends = Array.from({ length: PIECES }, () => new THREE.Vector4(0, -1e5, 0, -1e3));
-const uStarts = uniformArray(starts, 'vec4');
-const uEnds = uniformArray(ends, 'vec4');
+const _across = new THREE.Vector3();
+const _up = new THREE.Vector3();
+const _a = new THREE.Vector3();
+const _b = new THREE.Vector3();
+const _dir = new THREE.Vector3();
 const uTime = uniform(0);
-const bounds = new THREE.Vector4(0, 0, 0, -1); // Sphere around the whole line, so that all other ground skips it
-const uBounds = uniform(bounds);
 
-const piece = wgslFn(/* wgsl */ `
-  fn scorchPiece(p: vec3<f32>, a: vec4<f32>, b: vec4<f32>, time: f32) -> vec2<f32> {
-    let ab = b.xyz - a.xyz;
-    let t = clamp(dot(p - a.xyz, ab) / max(dot(ab, ab), 0.01), 0.0, 1.0);
-    let age = max(time - mix(a.w, b.w, t), 0.0);
-    let left = 1.0 - smoothstep(${(SCORCH_LIFE * 0.5).toFixed(1)}, ${SCORCH_LIFE.toFixed(1)}, age);
-    let ragged = 0.11 * sin(p.x * 5.1 + 2.0 * sin(p.z * 3.7)) + 0.09 * sin(p.z * 8.3 + p.y * 4.0);
-    let away = length(p - a.xyz - ab * t) + ragged;
-    let glow = (1.0 - smoothstep(0.1, 0.95, away)) * (exp(-age / 0.7) + 0.4 * exp(-age / 3.5));
-    return vec2<f32>(glow, 1.0 - smoothstep(0.5, 1.6, away)) * left;
-  }
-`);
-
-// The colour of the ground with the line on it
-export const scorched = Fn(([color, position]) => {
-  const burn = vec2(0).toVar();
-  If(position.distance(uBounds.xyz).lessThan(uBounds.w), () => {
-    Loop(PIECES, ({ i }) => {
-      burn.assign(max(burn, piece(position, uStarts.element(i), uEnds.element(i), uTime)));
-    });
+function createMaterial() {
+  const material = new THREE.MeshBasicNodeMaterial({
+    transparent: true, depthWrite: false, side: THREE.DoubleSide, fog: false,
+    blending: THREE.CustomBlending, blendSrc: THREE.OneFactor, blendDst: THREE.OneMinusSrcAlphaFactor, // Darkens and glows in one go
   });
-  return color.mul(burn.y.mul(0.75).oneMinus()).add(vec3(0.75, 2.3, 0.16).mul(burn.x));
-});
+  // Drawn a little nearer to the camera than it lies, or uneven ground would come through
+  const view = cameraViewMatrix.mul(vec4(positionLocal, 1)).xyz;
+  const distance = view.length();
+  material.vertexNode = cameraProjectionMatrix.mul(vec4(view.mul(distance.mul(0.004).add(0.35).div(max(distance, 1)).min(0.3).oneMinus()), 1));
+  const p = varying(positionLocal);
+  const place = varying(attribute('place', 'vec2')); // x: metres from the middle, y: when the beam was here
+  const age = max(uTime.sub(place.y), 0);
+  const left = smoothstep(SCORCH_LIFE * 0.5, SCORCH_LIFE, age).oneMinus();
+  const ragged = sin(p.x.mul(5.1).add(sin(p.z.mul(3.7)).mul(2))).mul(0.11).add(sin(p.z.mul(8.3).add(p.y.mul(4))).mul(0.09));
+  const away = place.x.abs().add(ragged);
+  const glow = smoothstep(0.1, 0.95, away).oneMinus().mul(exp(age.div(-0.7)).add(exp(age.div(-3.5)).mul(0.4))).mul(left);
+  const char = smoothstep(0.5, 1.45, away).oneMinus().mul(left);
+  material.colorNode = vec3(0.75, 2.3, 0.16).mul(glow);
+  material.opacityNode = char.mul(0.75);
+  return material;
+}
 
 export class Scorch {
   constructor(scene) {
@@ -50,34 +49,102 @@ export class Scorch {
     this.current = 0;
     this.source = null; // Which tower drew last
     this.last = new THREE.Vector3();
+    this.normal = new THREE.Vector3(0, 1, 0);
+    // a and b: the ends of a piece; side: half its width there; since and until: when the beam was there
+    this.list = Array.from({ length: PIECES }, () => ({
+      a: new THREE.Vector3(), b: new THREE.Vector3(), sideA: new THREE.Vector3(), sideB: new THREE.Vector3(), since: -1e3, until: -1e3,
+    }));
+    const geometry = new THREE.BufferGeometry();
+    this.position = new THREE.BufferAttribute(new Float32Array(PIECES * 12), 3).setUsage(THREE.DynamicDrawUsage);
+    this.place = new THREE.BufferAttribute(new Float32Array(PIECES * 8), 2).setUsage(THREE.DynamicDrawUsage);
+    geometry.setAttribute('position', this.position);
+    geometry.setAttribute('place', this.place);
+    geometry.setIndex(this.list.flatMap((_, i) => [0, 1, 2, 2, 1, 3].map((k) => i * 4 + k)));
+    this.mesh = new THREE.Mesh(geometry, createMaterial());
+    this.mesh.frustumCulled = false;
+    this.mesh.renderOrder = -0.5; // Under the smoke and the beam
+    scene.add(this.mesh);
     this.clear();
   }
 
   clear() {
-    for (const v of [...starts, ...ends]) v.set(0, -1e5, 0, -1e3);
+    for (const piece of this.list) piece.since = piece.until = -1e3;
+    this.position.array.fill(0);
+    this.position.needsUpdate = true;
+    this.mesh.visible = false;
     this.lift();
-    bounds.w = -1;
     for (const puff of this.smoke.items) puff.life = 0;
     this.smoke.update(0);
   }
 
   // The beam leaves the ground
   lift() {
+    if (this.source) { // The line ends in a point
+      const piece = this.list[this.current];
+      piece.sideB.set(0, 0, 0);
+      this._write(this.current, piece);
+    }
     this.source = null;
   }
 
-  // The beam of `source` is on the ground at `spot`
-  draw(source, spot, time) {
+  // The beam of `source` comes from `from` and is on the ground at `spot`. free(from, dir, max): metres until rock
+  draw(source, spot, time, from, free) {
     const broken = this.source !== source || this.last.distanceTo(spot) > BREAK;
-    const a = starts[this.current];
-    if (broken || Math.hypot(spot.x - a.x, spot.y - a.y, spot.z - a.z) > PIECE_LENGTH) {
-      if (!broken) ends[this.current].set(spot.x, spot.y, spot.z, time);
+    if (broken) this.lift();
+    let piece = this.list[this.current];
+    if (broken || piece.a.distanceTo(spot) > PIECE_LENGTH) {
+      this._feel(spot, from, free);
+      const before = piece;
+      if (!broken) this._end(before, spot, time);
       this.current = (this.current + 1) % PIECES;
-      starts[this.current].set(spot.x, spot.y, spot.z, time);
+      piece = this.list[this.current];
+      piece.a.copy(spot);
+      piece.sideA.copy(broken ? _across.set(0, 0, 0) : before.sideB); // A new line starts in a point
+      piece.since = time;
     }
-    ends[this.current].set(spot.x, spot.y, spot.z, time);
+    this._end(piece, spot, time);
     this.source = source;
     this.last.copy(spot);
+  }
+
+  _end(piece, spot, time) {
+    piece.b.copy(spot);
+    piece.until = time;
+    _across.subVectors(spot, piece.a);
+    if (_across.lengthSq() > 0.01) piece.sideB.crossVectors(this.normal, _across).setLength(HALF_WIDTH);
+    else piece.sideB.copy(piece.sideA);
+    this._write(this.list.indexOf(piece), piece);
+  }
+
+  // How the ground leans at the spot, from two more points beside the beam
+  _feel(spot, from, free) {
+    const reach = from.distanceTo(spot);
+    _dir.subVectors(spot, from).normalize();
+    _across.set(-_dir.z, 0, _dir.x).normalize();
+    _up.crossVectors(_across, _dir);
+    const touch = (out, aside) => {
+      out.copy(spot).addScaledVector(aside, PROBE).sub(from).normalize();
+      const distance = free(from, out, reach + 12);
+      out.multiplyScalar(distance).add(from);
+      return distance < Infinity && out.distanceTo(spot) < 6;
+    };
+    if (!touch(_a, _across) || !touch(_b, _up)) return; // At an edge: as before
+    _a.sub(spot).cross(_b.sub(spot));
+    if (_a.lengthSq() < 1e-8) return;
+    this.normal.copy(_a).normalize();
+    if (this.normal.dot(_dir) > 0) this.normal.negate();
+  }
+
+  _write(i, { a, b, sideA, sideB, since, until }) {
+    const { normal } = this;
+    [[a, sideA, since], [b, sideB, until]].forEach(([at, side, when], end) => {
+      for (const s of [-1, 1]) {
+        const k = i * 4 + end * 2 + (s + 1) / 2;
+        this.position.setXYZ(k, at.x + side.x * s + normal.x * 0.08, at.y + side.y * s + normal.y * 0.08, at.z + side.z * s + normal.z * 0.08);
+        this.place.setXY(k, HALF_WIDTH * s, when);
+      }
+    });
+    this.position.needsUpdate = this.place.needsUpdate = true;
   }
 
   update(dt, time) {
@@ -85,23 +152,14 @@ export class Scorch {
     this.owed = this.source ? Math.min(3, this.owed + dt * SMOKE_RATE) : 0;
     for (; this.owed >= 1; this.owed--) this._puff();
     this.smoke.update(dt);
-    const live = [];
-    for (let i = 0; i < PIECES; i++) if (time - ends[i].w < SCORCH_LIFE) live.push(starts[i], ends[i]);
-    if (live.length === 0) {
-      bounds.w = -1;
-      return;
-    }
-    bounds.set(0, 0, 0, 0);
-    for (const v of live) { bounds.x += v.x / live.length; bounds.y += v.y / live.length; bounds.z += v.z / live.length; }
-    for (const v of live) bounds.w = Math.max(bounds.w, Math.hypot(v.x - bounds.x, v.y - bounds.y, v.z - bounds.z));
-    bounds.w += MARGIN;
+    this.mesh.visible = this.list.some(({ until }) => time - until < SCORCH_LIFE);
   }
 
   _puff() {
     let from = this.last;
     if (Math.random() < 0.33) {
-      const old = ends[(this.current - 1 - Math.floor(Math.random() * 6) + PIECES) % PIECES];
-      if (Math.hypot(old.x - from.x, old.y - from.y, old.z - from.z) < 30) from = old;
+      const old = this.list[(this.current - 1 - Math.floor(Math.random() * 14) + PIECES) % PIECES];
+      if (old.b.distanceTo(from) < 30) from = old.b;
     }
     const shade = 0.3 + Math.random() * 0.18; // Pale, as if lit by the beam: dark smoke drowns in its glow
     this.smoke.spawn({
@@ -113,10 +171,6 @@ export class Scorch {
 
   // For tests: the pieces still to be seen, oldest first
   pieces(time) {
-    return starts.map((a, i) => ({ a, b: ends[i] })).filter(({ b }) => time - b.w < SCORCH_LIFE).sort((p, q) => p.b.w - q.b.w);
-  }
-
-  get reach() {
-    return bounds.w;
+    return this.list.filter(({ until }) => time - until < SCORCH_LIFE).sort((p, q) => p.until - q.until || p.since - q.since);
   }
 }

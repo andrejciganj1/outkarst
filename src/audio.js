@@ -97,20 +97,6 @@ export class DreadAudio {
     this.beamGain.connect(this.master);
     this.beamOsc.start();
 
-    // The beam of a Fork: a higher, thinner hum that rises as it comes near
-    this.sweepOsc = this.ctx.createOscillator();
-    this.sweepOsc.type = 'sawtooth';
-    this.sweepOsc.frequency.value = 150;
-    const sweepFilter = this.ctx.createBiquadFilter();
-    sweepFilter.type = 'lowpass';
-    sweepFilter.frequency.value = 1100;
-    this.sweepGain = this.ctx.createGain();
-    this.sweepGain.gain.value = 0;
-    this.sweepOsc.connect(sweepFilter);
-    sweepFilter.connect(this.sweepGain);
-    this.sweepGain.connect(this.master);
-    this.sweepOsc.start();
-
     // 4. The Arbiter up close: a rumble in the ground, the roar of the burning beam, and stone grinding as its spikes turn
     const noiseLayer = (type, frequency, q) => {
       const source = this.ctx.createBufferSource();
@@ -131,6 +117,11 @@ export class DreadAudio {
     this.rumble = noiseLayer('lowpass', 62, 3);
     this.roar = noiseLayer('bandpass', 420, 0.8);
     this.grind = noiseLayer('bandpass', 190, 9);
+
+    // Rock melting under the beam of a Fork: a thick rumble and a sizzle; bubbles and cracks are added in _melt
+    this.lava = noiseLayer('lowpass', 130, 5);
+    this.sizzle = noiseLayer('bandpass', 4300, 0.7);
+    this.bubbleTimer = this.crackTimer = 0;
 
     // 5. Air rushing past in a fall: a roar in the ears, a rising hiss, and clothes that flap ever faster
     this.airRoar = noiseLayer('lowpass', 200, 0.7);
@@ -507,7 +498,7 @@ export class DreadAudio {
   playBoltFire(kind, distance) {
     const gain = 0.24 / (1 + distance / 180);
     if (kind === 'hydra') this._sweep({ from: 900, to: 140, time: 0.17, gain, cutoff: 3200 });
-    else if (kind === 'fork') this._sweep({ type: 'sawtooth', from: 520, to: 90, time: 0.6, gain: gain * 1.3, cutoff: 1400 });
+    else if (kind === 'fork') this._sweep({ type: 'sawtooth', from: 210, to: 42, time: 0.8, gain: gain * 1.8, cutoff: 700 }); // The ground catches fire
     else this._sweep({ type: 'sawtooth', from: 190, to: 620, time: 0.7, gain, cutoff: 1500 });
   }
 
@@ -680,6 +671,44 @@ export class DreadAudio {
     set(this.flapBeat.frequency, 9 + 15 * rush);
   }
 
+  // near: 0..1, how near the beam that melts the rock is
+  _melt(dt, near) {
+    const now = this.ctx.currentTime;
+    // It heaves slowly and spits at random. The sizzle goes on for a moment while the rock cools
+    const heave = 1 + 0.3 * Math.sin(now * 4.1) + 0.2 * Math.sin(now * 9.7);
+    this.lava.gain.gain.setTargetAtTime(1.5 * near * heave, now, 0.06);
+    this.lava.filter.frequency.setTargetAtTime(120 + 130 * near + 35 * Math.sin(now * 2.6), now, 0.06);
+    this.sizzle.gain.gain.setTargetAtTime(0.15 * near ** 1.4 * (0.45 + Math.random()), now, near > 0 ? 0.03 : 0.5);
+    if (near < 0.03) return;
+    this.bubbleTimer -= dt;
+    if (this.bubbleTimer <= 0) {
+      this.bubbleTimer = 0.05 + Math.random() * 0.13;
+      const from = 80 + 170 * Math.random() ** 2; // A bubble in something thick: low, its pitch rises until it bursts
+      this._sweep({ type: 'triangle', from, to: from * (1.9 + Math.random()), time: 0.09 + Math.random() * 0.1, gain: 0.7 * near * (0.4 + Math.random() * 0.6) });
+    }
+    this.crackTimer -= dt;
+    if (this.crackTimer <= 0) {
+      this.crackTimer = 0.12 + Math.random() * 0.5;
+      this._crack(near * (0.3 + Math.random() * 0.7));
+    }
+  }
+
+  // Hot rock splitting
+  _crack(volume) {
+    const now = this.ctx.currentTime, length = 0.025 + Math.random() * 0.05;
+    const noise = this.ctx.createBufferSource();
+    noise.buffer = this.noiseBuf;
+    const band = this.ctx.createBiquadFilter();
+    band.type = 'bandpass';
+    band.frequency.value = 900 + Math.random() * 1700;
+    band.Q.value = 1.4;
+    const g = this.ctx.createGain();
+    g.gain.setValueAtTime(0.5 * volume, now);
+    g.gain.exponentialRampToValueAtTime(0.0008, now + length);
+    noise.connect(band).connect(g).connect(this.master);
+    noise.start(now, Math.random() * 2, length + 0.01);
+  }
+
   // sweep: 0..1, how near the beam of a Fork is (boltTowers.sweepNearness)
   update(dt, watcher, isPlaying, rush = 0, sweep = 0) {
     if (!this.initialized || !this.ctx) return;
@@ -687,7 +716,7 @@ export class DreadAudio {
     this.setAirRush(isPlaying ? rush : 0);
 
     if (!isPlaying) {
-      for (const g of [this.beamGain, this.sweepGain, this.rumble.gain, this.roar.gain, this.grind.gain]) g.gain.setTargetAtTime(0, now, 0.2);
+      for (const g of [this.beamGain, this.lava.gain, this.sizzle.gain, this.rumble.gain, this.roar.gain, this.grind.gain]) g.gain.setTargetAtTime(0, now, 0.2);
       return;
     }
 
@@ -697,8 +726,7 @@ export class DreadAudio {
     this.beamGain.gain.setTargetAtTime(targetBeamVol, now, 0.1);
     this.beamOsc.frequency.setTargetAtTime(86 + prox * 65, now, 0.1);
 
-    this.sweepGain.gain.setTargetAtTime(0.16 * sweep, now, 0.08);
-    this.sweepOsc.frequency.setTargetAtTime(130 + 190 * sweep, now, 0.08);
+    this._melt(dt, sweep);
 
     const { menace } = watcher;
     this.rumble.gain.gain.setTargetAtTime(menace * 6, now, 0.15);
