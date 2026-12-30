@@ -10,7 +10,7 @@ import { LaserTowerManager } from './towers.js';
 import { createSky } from './sky.js';
 import { AbilityCard } from './abilityCard.js';
 import { softGround } from './terrainMath.js';
-import { ResolutionControl } from './quality.js';
+import { ResolutionControl, resolutionSteps } from './quality.js';
 
 // =========================================================
 // WEBGPU RENDERER & SCENE SETUP
@@ -21,9 +21,12 @@ const renderer = new THREE.WebGPURenderer({
   antialias: true,
   powerPreference: 'high-performance',
 });
-const FULL_RATIO = Math.min(window.devicePixelRatio, 1.25);
-renderer.setPixelRatio(FULL_RATIO);
-const resolution = new ResolutionControl([1, 0.8, 0.64].map((s) => s * FULL_RATIO), (ratio) => renderer.setPixelRatio(ratio));
+const RATIOS = resolutionSteps(window.devicePixelRatio, window.screen.width * window.screen.height);
+renderer.setPixelRatio(RATIOS.steps[RATIOS.start]);
+const resolution = new ResolutionControl(RATIOS.steps, (ratio) => {
+  renderer.setPixelRatio(ratio);
+  sky.setPixelRatio(ratio);
+}, RATIOS.start);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
