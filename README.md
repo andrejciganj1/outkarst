@@ -47,7 +47,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173/` for the game, `http://localhost:5173/terrain-lab.html` for the 3D Terrain Lab, or `http://localhost:5173/webgpu-lab.html` for the WebGPU Compute Terrain Lab.
+Open `http://localhost:5173/` for the game, `http://localhost:5173/tower-studio.html` for the tower studio (small arenas to try out fighting each kind of tower; only in a local copy, not on the public site), `http://localhost:5173/terrain-lab.html` for the 3D Terrain Lab, or `http://localhost:5173/webgpu-lab.html` for the WebGPU Compute Terrain Lab.
 
 To jump directly to any coordinate for debugging (add `&box=1` for a 1m floor calibration cube), pass URL params matching the `P` screenshot HUD:
 `http://localhost:5173/?x=120&z=3870&yaw=0&pitch=-8&autostart=1`

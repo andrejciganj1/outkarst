@@ -1,0 +1,55 @@
+<!DOCTYPE html>
+<html lang="en">
+  <head>
+    <meta charset="UTF-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+    <title>OUTKARST: Tower studio</title>
+    <link rel="stylesheet" href="/src/style.css" />
+    <style>
+      #studio-menu { background: rgba(5, 6, 9, 0.55); }
+      #studio-menu .overlay-content { max-width: 760px; }
+      #arenas { display: grid; grid-template-columns: repeat(5, 1fr); gap: 10px; width: 100%; }
+      #arenas button { margin: 0; padding: 14px 6px; letter-spacing: 0.12em; text-indent: 0; }
+      #arenas kbd { display: block; margin: 0 auto 8px; width: fit-content; }
+      #options { display: flex; gap: 14px; }
+      #options button { letter-spacing: 0.12em; text-indent: 0; padding: 11px 18px; }
+      #score { font-size: 12px; letter-spacing: 0.14em; line-height: 1.9; color: rgba(228, 222, 213, 0.75); }
+      #score b { color: #fff; font-weight: 500; }
+    </style>
+  </head>
+  <body>
+    <canvas id="game-canvas"></canvas>
+    <div id="vignette"></div>
+    <div id="hurt"></div>
+    <div id="beam-flash"></div>
+    <div id="save-toast" class="hidden"></div>
+
+    <div id="hud" class="hidden">
+      <div id="score"></div>
+      <div id="crosshair"></div>
+      <div id="interact-prompt" class="hidden">PRESS <strong>E</strong> OR <strong>CLICK</strong> TO DISABLE TOWER</div>
+      <div id="bottom-hud">
+        <div id="stamina-track">
+          <div id="stamina-max"></div>
+          <div id="stamina-fill"></div>
+        </div>
+        <div id="stance-hint">1 to 5 Tower · R Again · H Hits · T Tools · P Screenshot · Esc Menu</div>
+      </div>
+    </div>
+
+    <div id="studio-menu" class="overlay">
+      <div class="overlay-content">
+        <div class="eyebrow">OUTKARST</div>
+        <h2>TOWER STUDIO</h2>
+        <p class="subtitle" id="studio-status">Loading...</p>
+        <div id="arenas"></div>
+        <div id="options">
+          <button id="option-hits" class="secondary-btn"></button>
+          <button id="option-tools" class="secondary-btn"></button>
+        </div>
+      </div>
+    </div>
+
+    <script type="module" src="/src/studio/studio.js"></script>
+  </body>
+</html>

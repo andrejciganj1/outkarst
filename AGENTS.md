@@ -67,6 +67,7 @@ npm run verify   # Live WebGPU check in headless Chrome (~70s): errors, CPU/GPU 
 - `src/minimap.js` — Circular North-up Shadow Minimap (`M`): dark where the Arbiter cannot see the player, amber where he can, grey where the ground is open but out of his reach. `src/shadowTile.js` works this out in 160m tiles of 10m cells in its own worker (`shadowWorker.js`), nearest first, a few seconds for a whole view after a jump. It uses raw density, so about 1 cell in 100 differs from `rockBetween`. Cells with a roof hold two answers, for the top and for the floor below; the player's height picks one.
 - `src/sight.js` — Where the Arbiter's eye is and how far it sees (`REACH`), without three.js, for the worker.
 - `src/audio.js` — Procedural Web Audio synthesizer.
+- `tower-studio.html` / `src/studio/*` — Small arenas to try out each kind of tower. Only for the dev server: the build leaves the page out (`vite.config.js`), so it is not on the public site. Towers, player and sounds are the game's own; `arena.js` stands in for `volumetricWorld.js` and floats above the terrain, where the raw density is always air. A new kind of tower needs an entry in `ARENAS`.
 - `terrain-lab.html` / `webgpu-lab.html` / `src/lab/*` — Standalone 3D Volumetric & WebGPU Compute Terrain Labs.
 
 ## Invariants & Conventions

@@ -171,9 +171,9 @@ export class BoltTowerManager {
     return { ...base, fork: forkGeometry(), ball: new THREE.IcosahedronGeometry(1, 2) };
   }
 
-  _build(scene, { id, kind, x, z }, materials, glowMap) {
+  _build(scene, { id, kind, x, z, y: ground }, materials, glowMap) {
     const parts = this._kinds[kind];
-    const y = findTopSurfaceY(x, z) - 0.5;
+    const y = (ground ?? findTopSurfaceY(x, z)) - 0.5;
     const group = new THREE.Group();
     group.position.set(x, y, z);
     const light = new THREE.Color(), seamLight = new THREE.Color();

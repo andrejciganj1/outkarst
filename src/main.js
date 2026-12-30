@@ -11,6 +11,7 @@ import { createSky } from './sky.js';
 import { AbilityCard } from './abilityCard.js';
 import { softGround } from './terrainMath.js';
 import { ResolutionControl, resolutionSteps } from './quality.js';
+import { saveToFolder } from './saveToFolder.js';
 import { createSoftGlow } from './softGlow.js';
 
 // =========================================================
@@ -568,19 +569,6 @@ async function captureDebugScreenshot() {
   link.href = image;
   link.click();
   showSaveToast(`SCREENSHOT DOWNLOADED (${spot})`);
-}
-
-// Only the local server can do this (tools/screenshots.mjs); the public site downloads the picture
-async function saveToFolder(image, place) {
-  if (!['localhost', '127.0.0.1'].includes(window.location.hostname)) return false;
-  try {
-    const reply = await fetch('/__screenshot', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image, place }),
-    });
-    return reply.ok && Boolean((await reply.json()).file);
-  } catch {
-    return false;
-  }
 }
 
 // Hotkeys: Q (quick save), M (toggle minimap), E (disable tower), P (debug screenshot)

@@ -135,7 +135,8 @@ export function createBeamMaterial() {
 }
 
 export class LaserTowerManager {
-  constructor(scene, world) {
+  // layout: { id, x, z } and, away from the terrain (src/studio), the height of the ground as y
+  constructor(scene, world, layout = TOWER_LAYOUT) {
     this.scene = scene;
     this.world = world;
     this.towers = [];
@@ -151,10 +152,10 @@ export class LaserTowerManager {
     this.nearbyDisableTower = null; // Tower the player is currently standing on top of to disable
     this.activeChargeLevel = 0;     // Highest charge level 0..1 among towers targeting player
 
-    this._buildTowers();
+    this._buildTowers(layout);
   }
 
-  _buildTowers() {
+  _buildTowers(layout) {
     const { solids, spikes, seams, height } = rampedBase(4);
     const { body: towerMat, light: seamMat } = towerMaterials();
     // Horns around the deck, except on the corner where the ramp arrives. Not solid, like the thorns
@@ -176,9 +177,9 @@ export class LaserTowerManager {
     const impactGeo = new THREE.SphereGeometry(1.15, 10, 10);
     const beaconGlow = createGlowTexture();
 
-    for (let i = 0; i < TOWER_LAYOUT.length; i++) {
-      const cfg = TOWER_LAYOUT[i];
-      const baseY = findTopSurfaceY(cfg.x, cfg.z) - 0.5;
+    for (let i = 0; i < layout.length; i++) {
+      const cfg = layout[i];
+      const baseY = (cfg.y ?? findTopSurfaceY(cfg.x, cfg.z)) - 0.5;
 
       const group = new THREE.Group();
       group.position.set(cfg.x, baseY, cfg.z);
