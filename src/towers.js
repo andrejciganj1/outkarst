@@ -25,6 +25,7 @@ const HOP_HEIGHT = 2.2; // A little more than a jump from the ground
 const HOP_MIDDLE = 1.2; // Aimed here, a shot catches someone who keeps hopping at any point of the hop
 const TELEPORT_SPEED = 200; // Faster than this is a load or a jump back, not movement
 const COOLDOWN_DURATION = 1.85;
+const STARE_TIME = COOLDOWN_DURATION + 0.4; // After a shot the eye stays on the player, until the next one can start
 const BLAST_HIT_RADIUS = 2.4;
 const BEAM_SEGMENT_HIT_RADIUS = 1.15;
 
@@ -142,6 +143,7 @@ export class LaserTowerManager {
     this.towers = [];
     this._tmpDir = new THREE.Vector3();
     this._tmpTarget = new THREE.Vector3();
+    this._tmpEnd = new THREE.Vector3();
     this._lead = new THREE.Vector3(); // From the player to where they will be when a shot locked now goes off
     this._from = new THREE.Vector3(); // What the lead counts from: the head, but steady while the player hops
     this._lastHead = new THREE.Vector3(NaN, NaN, NaN);
@@ -280,6 +282,8 @@ export class LaserTowerManager {
         timer: 0,
         aimPoint: new THREE.Vector3(),
         lead: new THREE.Vector3(),
+        lastSeen: new THREE.Vector3(),
+        stare: 0, // Seconds left of looking at lastSeen
         hitThisShot: false,
       });
     }
@@ -302,12 +306,13 @@ export class LaserTowerManager {
     };
   }
 
-  // Turns the eye: idle it sweeps the land, it stares at whoever it aims at, and droops once disabled
+  // Turns the eye: idle it sweeps the land, it stares at whoever it aims at or just shot at, and droops once disabled
   _updateEye(t, i, dt, elapsed, player, horizDist, onTower) {
     if (horizDist > EYE_LIVE_RANGE && t.eyeSet) return;
     const aiming = t.state === 'CHARGING' || t.state === 'LOCKED_AIM' || t.state === 'FIRING';
     if (t.disabled) _look.set(0.7, -0.34, 0.2);
     else if (aiming) _look.copy(t.aimPoint).sub(t.emitterPos);
+    else if (t.stare > 0 && !onTower) _look.copy(t.lastSeen).sub(t.emitterPos);
     else if (onTower) {
       // Over the head of someone on the deck: its spikes would be in their face
       _look.copy(player.position).sub(t.emitterPos).setY(0);
@@ -317,7 +322,7 @@ export class LaserTowerManager {
       _look.set(Math.sin(a), -0.22, Math.cos(a));
     }
     _gaze.setFromUnitVectors(_z, _look.normalize());
-    const k = t.eyeSet ? 1 - Math.exp(-dt * (aiming ? 9 : 1.6)) : 1;
+    const k = t.eyeSet ? 1 - Math.exp(-dt * (aiming || t.stare > 0 ? 9 : 1.6)) : 1;
     t.gaze.slerp(_gaze, k);
     const alarm = !aiming ? 0 : t.state === 'FIRING' ? 1 : Math.min(1, t.timer / TOTAL_CHARGE_TIME);
     t.alarm += (alarm - t.alarm) * (t.eyeSet ? 1 - Math.exp(-dt * 10) : 1);
@@ -343,17 +348,17 @@ export class LaserTowerManager {
 
     if (rockBetween(this.world.collision, emitterPos, targetPos, 14)) return false;
 
-    const solids = this.world.getExtraSolidsBetween(emitterPos, targetPos);
-    if (solids.length > 0 && dist > 18) {
-      const toEmitter = this._tmpTarget.copy(dir).negate();
-      this._losRaycaster.set(targetPos, toEmitter);
-      this._losRaycaster.near = 0.25;
-      this._losRaycaster.far = dist - 15;
-      if (this._losRaycaster.intersectObjects(solids, false).length > 0) {
-        return false;
-      }
-    }
-    return true;
+    // Its own ramp and deck count too
+    return this._solidAlong(emitterPos, dir, dist - 0.25) === Infinity;
+  }
+
+  // Metres to the first tower or pylon, its own included, or Infinity
+  _solidAlong(from, dir, max) {
+    const solids = this.world.getExtraSolidsBetween(from, this._tmpEnd.copy(from).addScaledVector(dir, max));
+    if (solids.length === 0) return Infinity;
+    this._losRaycaster.set(from, dir);
+    this._losRaycaster.far = max;
+    return this._losRaycaster.intersectObjects(solids, false)[0]?.distance ?? Infinity;
   }
 
   _clipBeamEnd(emitterPos, targetPos, outEnd, extendToTerrain = false) {
@@ -366,7 +371,8 @@ export class LaserTowerManager {
     dir.divideScalar(dist);
     const maxMarch = extendToTerrain ? TOWER_RANGE + 350 : dist;
     const hitDist = rockAlong(this.world.collision, emitterPos, dir, 14, maxMarch);
-    const finalDist = hitDist > 0 ? hitDist : maxMarch;
+    const rockDist = hitDist > 0 ? hitDist : maxMarch;
+    const finalDist = Math.min(rockDist, this._solidAlong(emitterPos, dir, rockDist));
     outEnd.copy(emitterPos).addScaledVector(dir, finalDist);
   }
 
@@ -392,7 +398,7 @@ export class LaserTowerManager {
       const t = this.towers[i];
       t.disabled = set.has(t.id);
       t.state = 'IDLE';
-      t.timer = 0;
+      t.timer = t.stare = 0;
       t.beamMesh.visible = false;
       t.impactMesh.visible = false;
       t.eyeSet = t.crown.started = false; // Take the new pose at once
@@ -454,6 +460,11 @@ export class LaserTowerManager {
 
       // Tower cannot shoot straight down onto its own top platform or exterior climb ramp!
       const onTowerRamp = horizDist < 16 && player.position.y > t.y + 3;
+      if (t.stare > 0) {
+        t.stare -= dt;
+        // Where it last saw them: it does not follow anyone through rock
+        if (((this._losTick + i) & 3) === 0 && horizDist <= TOWER_RANGE && this._hasLineOfSight(t.emitterPos, playerVis)) t.lastSeen.copy(playerVis);
+      }
       this._updateEye(t, i, dt, elapsed, player, horizDist, onTowerRamp);
       if (t.disabled) continue;
 
@@ -543,6 +554,8 @@ export class LaserTowerManager {
         if (t.timer >= FIRE_DURATION) {
           t.state = 'COOLDOWN';
           t.timer = 0;
+          t.stare = STARE_TIME;
+          t.lastSeen.copy(this._hasLineOfSight(t.emitterPos, playerVis) ? playerVis : t.aimPoint);
           t.beamMesh.visible = false;
           t.impactMesh.visible = false;
           t.impactMat.color.setHex(0xff5533);

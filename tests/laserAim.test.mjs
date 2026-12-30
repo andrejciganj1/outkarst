@@ -71,3 +71,29 @@ test('a change of direction after the lock makes a laser miss', () => {
     assert.ok(!shot({ ...at, before: RUN, after: ['right', 'sprint'], yaw: Math.PI / 2 }), `turning off a run at it ${JSON.stringify(at)}`);
   });
 });
+
+test('between shots the eye stays on the player, or on where they went out of sight', () => {
+  const { x, y, z } = tower, dt = 1 / 60;
+  const head = new THREE.Vector3(), position = new THREE.Vector3(), look = new THREE.Vector3();
+  const player = { position, velocity: new THREE.Vector3(), isGrounded: true, getVisibilityPoint: () => head };
+  const off = (at) => look.set(0, 0, 1).applyQuaternion(tower.gaze).angleTo(at.clone().sub(tower.emitterPos));
+  for (const hides of [false, true]) {
+    let seen = true, shots = 0, last = '', worst = 0, starts = [];
+    const corner = new THREE.Vector3();
+    manager._hasLineOfSight = () => seen;
+    manager._clipBeamEnd = (_from, to, end) => end.copy(to);
+    manager.reset();
+    for (let i = 0; i < 60 * 6.5; i++) {
+      const a = i * dt * 0.05; // Walks around the tower at 300m
+      position.set(x + 300 * Math.cos(a), y, z + 300 * Math.sin(a));
+      head.copy(position).setY(y + 1.5);
+      manager.update(dt, i * dt, player, { onLaserFire: () => { shots++; starts.push(i * dt); } });
+      if (last === 'FIRING' && tower.state === 'COOLDOWN' && hides) { seen = false; corner.copy(head); }
+      last = tower.state;
+      if (shots && (!hides || tower.state === 'COOLDOWN')) worst = Math.max(worst, off(hides ? corner : head));
+    }
+    assert.ok(worst < 0.06, `looked ${worst.toFixed(2)} rad away${hides ? ' from the corner' : ''}`);
+    if (hides) assert.ok(shots === 1 && off(corner) > 0.2, 'goes back to sweeping the land');
+    else assert.ok(shots === 2 && Math.abs(starts[1] - starts[0] - 3.35) < 0.12, `shots at ${starts}`);
+  }
+});
