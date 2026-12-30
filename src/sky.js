@@ -351,7 +351,7 @@ export function createSky(scene) {
   return {
     // Stars are one pixel large, so on a finer picture they must be brighter to stay as visible
     setPixelRatio(ratio) {
-      starFieldMesh.material.color.setScalar(Math.max(1, (ratio / 1.25) ** 2));
+      starFieldMesh.material.color.setScalar(ratio < 1 ? ratio ** 2 : Math.max(1, (ratio / 1.25) ** 2));
     },
     update(elapsed, cameraPos) {
       updateHaze(elapsed);
