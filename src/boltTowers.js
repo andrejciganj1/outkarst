@@ -3,6 +3,7 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BOLT_COLOR, Bolts, shardGeometry } from './bolts.js';
 import { rockBetween } from './collision.js';
 import { createGlowTexture } from './glow.js';
+import { Scorch } from './scorch.js';
 import { SweepBeam } from './sweepBeam.js';
 import { CORE_HALF, lightMaterial, rampedBase, spikeGeometry, towerMaterials } from './towerParts.js';
 import { findTopSurfaceY } from './volumetricWorld.js';
@@ -17,7 +18,7 @@ export const HYDRA = { range: 600, charge: 1.1, shots: 6, interval: 0.36, cooldo
 export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 5, speed: 46, turnRate: 0.8, bendRate: 1.7, coast: 0.25, life: 17 };
 // speed: metres per second over the ground (walking is 8); start: metres beside the player.
 // hide: seconds out of its sight that end the beam; it has no other end
-export const FORK = { range: 420, charge: 3.2, hide: 1, cooldown: 1.5, speed: 6, turnRate: 0.8, start: 20, reach: 900 };
+export const FORK = { range: 420, charge: 3.2, hide: 1, cooldown: 1.5, speed: 6.8, turnRate: 0.8, start: 24, reach: 900 };
 const RULES = { hydra: HYDRA, spire: SPIRE, fork: FORK };
 const NAMES = { hydra: 'BLASTER TOWER', spire: 'MISSILE TOWER', fork: 'BEAM TOWER' };
 const FORGET_TIME = 0.5; // Out of sight this long, and a tower stops charging
@@ -135,6 +136,7 @@ export class BoltTowerManager {
     this._beep = 0;
     this._canSee = (from, to) => this._sees(from, to, 0);
     const materials = towerMaterials();
+    this.scorch = new Scorch(scene);
     this.bolts = new Bolts(scene, world, materials.body);
     this._kinds = { hydra: this._hydraParts(materials), spire: this._spireParts(materials), fork: this._forkParts(materials) };
     const glowMap = createGlowTexture();
@@ -369,13 +371,14 @@ export class BoltTowerManager {
     if (state !== 'COOLDOWN') t.fired = 0;
     t.unseen = 0;
     if (t.sweep) {
+      if (this.scorch.source === t) this.scorch.lift();
       t.sweep.hide();
       if (state === 'CHARGING') t.side = Math.random() < 0.5 ? -1 : 1;
     }
   }
 
   // The beam: a thin line shows where it will come down, then it creeps after the player
-  _sweep(t, dt, player, head, callbacks) {
+  _sweep(t, dt, elapsed, player, head, callbacks) {
     const { sweep, rules } = t;
     if (t.unseen < 0.1) t.feet = (t.feet ?? V(0, 0, 0)).copy(player.position);
     if (t.state === 'CHARGING') {
@@ -396,6 +399,8 @@ export class BoltTowerManager {
     sweep.move(dt, t.feet, rules);
     sweep.trace(t.free, rules.reach);
     sweep.draw(0.85 * Math.min(1, 0.3 + t.timer * 4, 0.1 + left * 1.5), Math.min(1, left * 1.5), head);
+    if (sweep.lands) this.scorch.draw(t, sweep.end, elapsed);
+    else this.scorch.lift();
     const distance = sweep.distance(player.position, head);
     this.activeChargeLevel = Math.max(this.activeChargeLevel, 0.25, 1 - distance / 28);
     this.sweepNearness = Math.max(this.sweepNearness, 1 / (1 + distance / 14));
@@ -493,6 +498,7 @@ export class BoltTowerManager {
   loadSaveState(disabledIds) {
     const set = new Set(disabledIds || []);
     this.bolts.clear();
+    this.scorch.clear();
     this.activeChargeLevel = this.sweepNearness = 0;
     for (const t of this.towers) {
       t.disabled = set.has(t.id);
@@ -538,7 +544,7 @@ export class BoltTowerManager {
       }
       if (t.kind === 'fork') {
         if (t.state === 'FIRING' && tooClose) this._enter(t, 'COOLDOWN');
-        else if (t.state === 'CHARGING' || t.state === 'FIRING') this._sweep(t, dt, player, head, callbacks);
+        else if (t.state === 'CHARGING' || t.state === 'FIRING') this._sweep(t, dt, elapsed, player, head, callbacks);
       } else if (t.state === 'FIRING') {
         this.activeChargeLevel = Math.max(this.activeChargeLevel, 0.6);
         if (tooClose) this._enter(t, 'COOLDOWN');
@@ -549,6 +555,7 @@ export class BoltTowerManager {
       }
     });
 
+    this.scorch.update(dt, elapsed);
     const nearest = this.bolts.update(dt, head, {
       canSee: this._canSee, onHit: callbacks?.onHit, onPass: callbacks?.onPass, onImpact: callbacks?.onImpact,
     });
