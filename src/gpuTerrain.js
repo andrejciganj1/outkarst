@@ -1462,11 +1462,8 @@ export class GPUClipmapTerrain {
     // Create the GPU-resident Clipmap Ring meshes using Three.js StorageBufferAttribute + IndirectStorageBufferAttribute
     this.version = 0;
     this.rings = RING_CONFIGS.map((cfg, ringIdx) => {
-      const posAttr = new THREE.StorageBufferAttribute(cfg.maxVerts, 4);
-      const colAttr = new THREE.StorageBufferAttribute(cfg.maxVerts, 4);
-
-      this.backend.createStorageAttribute(posAttr);
-      this.backend.createStorageAttribute(colAttr);
+      const posAttr = this._gpuOnlyAttribute(cfg.maxVerts);
+      const colAttr = this._gpuOnlyAttribute(cfg.maxVerts);
 
       const posGpuBuf = this.backend.get(posAttr).buffer;
       const colGpuBuf = this.backend.get(colAttr).buffer;
@@ -1525,6 +1522,18 @@ export class GPUClipmapTerrain {
     this._f32 = new Float32Array(this._pData);
     this._u32 = new Uint32Array(this._pData);
     this._emitStart = new Uint32Array(EMIT_BYTES / 4);
+  }
+
+  // A vec4 attribute that lives on the GPU alone. three would keep an array of the same size in memory (370 MB for all
+  // rings) and upload its zeros; it does not when the attribute already has a buffer.
+  _gpuOnlyAttribute(count) {
+    const attribute = new THREE.StorageBufferAttribute(1, 4);
+    attribute.count = count;
+    this.backend.get(attribute).buffer = this.device.createBuffer({
+      size: count * 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    });
+    return attribute;
   }
 
   // Rebuilding a ring takes the GPU tens of milliseconds, so it is cut into steps that run one per frame. Only the
