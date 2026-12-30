@@ -1,5 +1,6 @@
 import * as THREE from 'three/webgpu';
 import { burnAt, burnColor } from './burn.js';
+import { scorched } from './scorch.js';
 import { CRYSTAL_POWER, crystalColor } from './crystals.js';
 import { addHaze } from './haze.js';
 import { SANCTUM_X, SANCTUM_Z } from './terrainMath.js';
@@ -235,8 +236,8 @@ export function createTerrainMaterial() {
   mat.userData.setBurn = (shade) => {
     const burn = burnAt(positionWorld);
     const seen = normal.dot(ARBITER_EYE.sub(positionWorld).normalize()).smoothstep(0.02, 0.25).mul(shade).toVar('burnSeen');
-    addHaze(mat, output.rgb.mul(float(1).sub(burn.char.mul(seen).mul(0.72))).add(burnColor(burn.glow.mul(seen))), day);
+    addHaze(mat, scorched(output.rgb, positionWorld).mul(float(1).sub(burn.char.mul(seen).mul(0.72))).add(burnColor(burn.glow.mul(seen))), day);
     mat.needsUpdate = true;
   };
-  return addHaze(mat, output.rgb, day);
+  return addHaze(mat, scorched(output.rgb, positionWorld), day);
 }

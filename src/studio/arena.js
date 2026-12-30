@@ -1,6 +1,8 @@
 import * as THREE from 'three/webgpu';
+import { output, positionWorld } from 'three/tsl';
 import { ChunkCollider, solidsBetween } from '../collision.js';
 import { addHaze } from '../haze.js';
+import { scorched } from '../scorch.js';
 import { CHUNK_WORLD_SIZE, VOXEL_SIZE } from '../terrainMath.js';
 
 // Small walled places to try out a tower, with the game's own towers, player and collision code.
@@ -92,7 +94,9 @@ function colliders(positions) {
 
 let _material = null;
 function rockMaterial() {
-  return _material ??= addHaze(new THREE.MeshStandardNodeMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, metalness: 0.05 }));
+  if (_material) return _material;
+  const plain = new THREE.MeshStandardNodeMaterial({ vertexColors: true, flatShading: true, roughness: 0.9, metalness: 0.05 });
+  return _material = addHaze(plain, scorched(output.rgb, positionWorld)); // With the line that a Fork burns into it
 }
 
 // Stands in for the world of volumetricWorld.js, as far as the player and the towers use it

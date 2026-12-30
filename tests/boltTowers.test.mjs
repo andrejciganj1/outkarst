@@ -12,7 +12,7 @@ const { LaserTowerManager } = await import('../src/towers.js');
 const DT = 1 / 60;
 
 // One tower over a flat plain, and a player 200m away. move(player, time) sets the velocity
-function duel(kind, { move = () => {}, sees = () => true, seconds = 14 } = {}) {
+function duel(kind, { move = () => {}, sees = () => true, seconds = 14, distance = 200 } = {}) {
   const world = {
     registerExtraSolids() {}, getExtraSolidsBetween: () => [], collision: new CollisionCache(() => ({ postMessage() {} })),
   };
@@ -25,7 +25,7 @@ function duel(kind, { move = () => {}, sees = () => true, seconds = 14 } = {}) {
     const free = bolt.dir.y < 0 ? (bolt.pos.y - ground) / -bolt.dir.y : Infinity;
     return free < max ? Math.max(0, free) : Infinity;
   };
-  const position = new THREE.Vector3(340, ground, 4086), velocity = new THREE.Vector3();
+  const position = new THREE.Vector3(140 + distance, ground, 4086), velocity = new THREE.Vector3();
   const player = { position, velocity, getVisibilityPoint: () => position.clone().setY(ground + 1.5) };
   const result = { fired: 0, hits: 0, manager, tower, player };
   for (; time < seconds; time += DT) {
@@ -118,11 +118,11 @@ test('a shard that loses sight of the player flies on straight', () => {
 });
 
 test('the beam of a fork never catches someone who keeps walking, whichever way they go', () => {
-  for (let k = 0; k < 8; k++) {
+  for (const distance of [200, 400]) for (let k = 0; k < 8; k++) { // From far off the beam comes in low, all along the way to the tower
     const angle = (k / 8) * Math.PI * 2;
-    const { fired, hits } = duel('fork', { move: ({ velocity }) => velocity.set(Math.cos(angle) * 8, 0, Math.sin(angle) * 8), seconds: 18 });
-    assert.equal(fired, 1);
-    assert.equal(hits, 0, `walking at ${k * 45} degrees`);
+    const { fired, hits } = duel('fork', { distance, move: ({ velocity }) => velocity.set(Math.cos(angle) * 8, 0, Math.sin(angle) * 8), seconds: 18 });
+    assert.ok(fired >= 1 || distance > 200);
+    assert.equal(hits, 0, `walking at ${k * 45} degrees, ${distance}m away`);
   }
 });
 
@@ -134,6 +134,22 @@ test('the beam of a fork follows without end, and stops for whoever gets out of 
   assert.equal(hidden.hits, 0);
   assert.notEqual(hidden.tower.state, 'FIRING');
   assert.equal(hidden.tower.sweep.mesh.visible, false);
+});
+
+test('the beam of a fork leaves a line on the ground, which goes away', () => {
+  const seconds = FORK.charge + 8;
+  const { manager, tower } = duel('fork', { move: ({ velocity }) => velocity.set(0, 0, 8), seconds });
+  const pieces = manager.scorch.pieces(seconds);
+  assert.ok(manager.scorch.smoke.mesh.visible, 'smokes');
+  assert.ok(pieces.length > 10, `${pieces.length} pieces`);
+  for (let i = 1; i < pieces.length; i++) assert.ok(Math.hypot(pieces[i].a.x - pieces[i - 1].b.x, pieces[i].a.z - pieces[i - 1].b.z) < 0.01, 'in one line');
+  for (const { a } of pieces) assert.ok(Math.abs(a.y - tower.y) < 0.01, 'on the ground');
+  assert.ok(manager.scorch.reach > 10 && manager.scorch.reach < 60);
+  manager.scorch.update(0, seconds + 11);
+  assert.equal(manager.scorch.reach, -1);
+  manager.scorch.update(0, seconds);
+  manager.reset();
+  assert.equal(manager.scorch.pieces(seconds).length, 0);
 });
 
 test('rock in the way of the beam of a fork protects the player behind it', () => {

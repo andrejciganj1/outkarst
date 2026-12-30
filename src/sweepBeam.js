@@ -17,6 +17,7 @@ let _geometry = null, _glow = null;
 export class SweepBeam {
   constructor(scene) {
     this.on = false;
+    this.lands = false; // Whether it meets rock at all
     this.aim = new THREE.Vector3(); // The place on the ground it goes over
     this.heading = 0; // Which way that moves, as an angle in the ground plane
     this.from = new THREE.Vector3();
@@ -67,7 +68,9 @@ export class SweepBeam {
   // free(from, dir, max): metres until rock, or Infinity
   trace(free, reach) {
     const dir = _to.subVectors(this.aim, this.from).normalize().clone();
-    this.end.copy(this.from).addScaledVector(dir, Math.min(reach, free(this.from, dir, reach)));
+    const distance = free(this.from, dir, reach);
+    this.lands = distance < reach;
+    this.end.copy(this.from).addScaledVector(dir, Math.min(reach, distance));
   }
 
   draw(radius, opacity, eye) {
