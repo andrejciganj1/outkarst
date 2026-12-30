@@ -134,6 +134,15 @@ const sandDetail = wgslFn(/* wgsl */ `
   }
 `, [noiseGrad]);
 
+// One call, not a select() of two: three.js works out what both branches share inside the first one only, and the other
+// then sees a distance of 0
+const surfaceDetail = wgslFn(/* wgsl */ `
+  fn surfaceDetail(p: vec3<f32>, dist: f32, sand: f32) -> vec4<f32> {
+    if (sand > 0.5) { return sandDetail(p, dist); }
+    return rockDetail(p, dist);
+  }
+`, [sandDetail, rockDetail]);
+
 const unpackColor = wgslFn(/* wgsl */ `
   fn unpackTerrainColor(v: f32) -> vec3<f32> {
     let u = u32(round(abs(v)));
@@ -203,7 +212,7 @@ export function createTerrainMaterial() {
   const dist = positionWorld.distance(cameraPosition).toVar('terrainDistance');
   const seenFrom = dist.mul(uCoarse).toVar('terrainDetailDistance');
   const sand = varying(select(data.x.lessThan(0), 1, 0).toFloat(), 'terrainSand');
-  const detail = select(sand.greaterThan(0.5), sandDetail(positionWorld, seenFrom), rockDetail(positionWorld, seenFrom)).toVar('surfaceDetailValue');
+  const detail = surfaceDetail(positionWorld, seenFrom, sand).toVar('surfaceDetailValue');
   const smoothNormal = varying(unpackNormal(data.y), 'terrainSmoothNormal');
   const layers = select(sand.greaterThan(0.5), vec4(0), farDetail(positionWorld, seenFrom, smoothNormal.y)).toVar('farDetailValue');
   // Not normalWorld: it breaks on geometry without a normal attribute in three r170

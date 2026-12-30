@@ -25,10 +25,6 @@ const RING_CONFIGS = [
   { voxelSize: 140.0, g: 128, gy: 52, maxVerts: 1_800_000,  recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 280, sector: 32 },
 ];
 
-// The two heaviest steps of a rebuild are cut into this many parts, one per frame: on a weak GPU they would stop the game
-// for a moment every ten seconds of walking. Every ring has a multiple of 4 * PARTS voxels per side
-const PARTS = 4;
-
 const MAX_SECTORS = Math.max(...RING_CONFIGS.map(({ g, sector }) => sectorsPerSide(g, sector) ** 2));
 const EMIT_BYTES = 16 + MAX_SECTORS * 16;
 
@@ -36,7 +32,6 @@ const COMPUTE_WGSL = /* wgsl */ `
 struct Params {
   origin: vec4<f32>,   // originX, originZ, voxelSizeXZ, voxels per side of a sector
   dims: vec4<u32>,     // GX, GY, GZ, maxVerts
-  part: vec4<u32>,     // z at which this part of the ring starts (PARTS), 0, 0, 0
 };
 
 struct ColData {
@@ -874,8 +869,7 @@ fn computeColumns(@builtin(global_invocation_id) gid: vec3<u32>) {
 
 // Pass 1: 3D Volumetric SDF Density Evaluation
 @compute @workgroup_size(4, 4, 4)
-fn computeDensity(@builtin(global_invocation_id) id: vec3<u32>) {
-  let gid = id + vec3<u32>(0u, 0u, params.part.x);
+fn computeDensity(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gx = params.dims.x;
   let gy = params.dims.y;
   let gz = params.dims.z;
@@ -1147,8 +1141,7 @@ fn caveLight(p: vec3<f32>, n: vec3<f32>, weight: f32) -> u32 {
 }
 
 @compute @workgroup_size(4, 4, 4)
-fn computeVertices(@builtin(global_invocation_id) id: vec3<u32>) {
-  let gid = id + vec3<u32>(0u, 0u, params.part.x);
+fn computeVertices(@builtin(global_invocation_id) gid: vec3<u32>) {
   let gx = params.dims.x;
   let gy = params.dims.y;
   let gz = params.dims.z;
@@ -1568,9 +1561,8 @@ export class GPUClipmapTerrain {
     const columns = [Math.ceil(g / 8), Math.ceil(g / 8), 1];
 
     // 1. 2D column prepass, then the 3D density
-    this._run(ring, [[this.pipeColumns, columns]]);
+    this._run(ring, [[this.pipeColumns, columns], [this.pipeDensity, cells]]);
     yield;
-    yield* this._inParts(ring, this.pipeDensity, cells);
 
     // 2. Thin-sheet and spike pruner on Ring 0 only (coarse rings would lose real ridges and bridges to it), then
     // grounding, which removes floating rock. Ring 0 must reach everything the CPU flood fill reaches: 64 passes
@@ -1586,9 +1578,9 @@ export class GPUClipmapTerrain {
     }
 
     // 3. Surface Nets vertices
-    this._run(ring, [[this.pipeMaskGnd, cells]]);
+    const inner = [Math.ceil((g - 1) / 4), Math.ceil((gy - 1) / 4), Math.ceil((g - 1) / 4)];
+    this._run(ring, [[this.pipeMaskGnd, cells], [this.pipeVerts, inner]]);
     yield;
-    yield* this._inParts(ring, this.pipeVerts, cells);
 
     // 4. Quads: replaces the mesh
     this.device.queue.writeBuffer(this.emitBuf, 0, this._emitStart);
@@ -1610,15 +1602,6 @@ export class GPUClipmapTerrain {
     this._updateHole(ring.index);
     this._updateHole(ring.index + 1);
     this.version++; // Shadow maps drawn before this are out of date
-  }
-
-  *_inParts(ring, pipeline, [x, y, z]) {
-    for (let part = 0; part < PARTS; part++) {
-      this._u32[8] = (part * z * 4) / PARTS;
-      this.device.queue.writeBuffer(this.paramsBuf, 0, this._pData);
-      this._run(ring, [[pipeline, [x, y, z / PARTS]]]);
-      yield;
-    }
   }
 
   // after: copies to add once the steps are done
