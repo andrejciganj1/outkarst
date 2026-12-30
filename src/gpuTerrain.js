@@ -16,9 +16,10 @@ const LOCAL_Y_MIN = TERRAIN_CFG.LOCAL_Y_MIN;
 const LOCAL_Y_SPAN = TERRAIN_CFG.LOCAL_Y_SPAN;
 
 const RING_CONFIGS = [
-  // sector: voxels per side of the squares it is drawn in, a multiple of 4 (sectors.js)
+  // sector: voxels per side of the squares it is drawn in, a multiple of 4 (sectors.js). Ring 0 is one: the player stands
+  // in the middle of it, and 16 sectors made frames about 20% slower on an M1 Pro
   // g: voxels per side; each ring reaches g * voxelSize / 2 metres from the player
-  { voxelSize: 5.0,   g: 128, gy: 124, maxVerts: 1_200_000, recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0, sector: 32 },
+  { voxelSize: 5.0,   g: 128, gy: 124, maxVerts: 1_200_000, recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0, sector: 128 },
   { voxelSize: 10.0,  g: 192, gy: 84, maxVerts: 2_800_000,  recenterStep: 240,  castShadow: true,  receiveShadow: true,  holeMargin: 20, sector: 32 },
   { voxelSize: 25.0,  g: 160, gy: 64, maxVerts: 2_800_000,  recenterStep: 600,  castShadow: true,  receiveShadow: true,  holeMargin: 50, sector: 32 },
   { voxelSize: 60.0,  g: 160, gy: 52, maxVerts: 3_000_000,  recenterStep: 1440, castShadow: false, receiveShadow: false, holeMargin: 120, sector: 32 },
