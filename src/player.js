@@ -11,6 +11,7 @@ import { Climber } from './climbing.js';
 import { flightTime, Hook } from './hook.js';
 import { HookSlip } from './hookSlip.js';
 import { ClimbingPicks } from './picks.js';
+import { Hands } from './hands.js';
 import { ToolLight } from './toolLight.js';
 import { softGround } from './terrainMath.js';
 
@@ -79,6 +80,7 @@ export class Player {
     this.canClimb = this.canHook = true; // Also unlocked by mana
     this.wallRefused = false; // Walked at a wall before climbing is unlocked
     this.maxStamina = 1; // Set by the mana collected (mana.js)
+    this.manaLight = 0; // 0..1: in the veins of the hands, also by the mana
     this.stamina = this.maxStamina;
     this.staminaExhausted = false;
     this.speedBoostTimer = 0;
@@ -111,6 +113,7 @@ export class Player {
 
     this.climber = new Climber(this);
     this.picks = new ClimbingPicks(scene, this.toolLight);
+    this.hands = new Hands(scene, this.toolLight);
     this.airStreaks = new AirStreaks(scene);
     this.airRush = 0; // 0..1: wind in the ears, from falling or from the hook's pull
     this.fallRush = 0; // 0..1: from falling alone, for the view
@@ -513,6 +516,7 @@ export class Player {
     }
     this.toolLight.update(dt, this.camera.position, this.flashlightOn);
     this.hook.update(dt, this.camera, this.hookSlip.point);
+    this.hands.update(dt, this);
   }
 
   // Builds with the speed, and stops dead on landing or on catching a wall, so that the impact is heard in silence

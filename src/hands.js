@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { uniform } from 'three/tsl';
 import { HAND } from './handShape.js';
 import { bandage, cloth, handSteel, leather, skin } from './surfaces.js';
 
@@ -7,6 +8,7 @@ import { bandage, cloth, handSteel, leather, skin } from './surfaces.js';
 
 const PICK_ELBOW = new THREE.Vector3(0.34, -0.6, 0.1); // From the eye, for the right arm
 const HOOK_ELBOW = new THREE.Vector3(0.52, -0.56, -0.12);
+const FILL = 1.5; // How fast new mana lights them up
 const MAX_BEND = 0.75; // Radians at the wrist
 const UP = new THREE.Vector3(0, 1, 0);
 const smoothstep = THREE.MathUtils.smoothstep;
@@ -184,8 +186,8 @@ export const STYLES = {
       bracer: [plates((i) => (Math.abs(reach[i] - 0.115) < 0.006 ? -1 : reach[i] - 0.034), (i) => 0.0068 + 0.0035 * smoothstep(reach[i], 0.055, 0.036) + 0.002 * smoothstep(reach[i], 0.1, 0.13)), light.material({ surface: handSteel({ tone: 0x5d646c, paint: 0x2b3138, chips: 0.5, rust: 0.2 }), side: THREE.DoubleSide })],
     };
   },
-  mana: (light) => ({
-    skin: [layer(() => 1, () => 0), light.material({ surface: skin({ tone: 0x4d4a50, flush: 0x3a3442, dirt: 0.45, veins: 0x59dcff }) })],
+  mana: (light, power) => ({
+    skin: [layer(() => 1, () => 0), light.material({ surface: skin({ tone: 0x4d4a50, flush: 0x3a3442, dirt: 0.45, veins: 0x59dcff, power }) })],
     strap: [layer((i) => Math.min(reach[i] - 0.03, 0.062 - reach[i]), () => 0.004, { smooth: 2, rim: true }), light.material({ surface: leather({ tone: 0x2a1b12, worn: 0x5a4028, stitches: false }) })],
   }),
 };
@@ -196,6 +198,7 @@ const _wanted = new THREE.Vector3(), _bend = new THREE.Quaternion(), _none = new
 class Arm {
   constructor(scene, worn, side, size) {
     this.side = side;
+    this.size = size;
     this.root = new THREE.Group();
     this.root.scale.setScalar(size);
     const palm = new THREE.Bone();
@@ -244,8 +247,9 @@ export const GRIP_RADIUS = HAND.radius;
 export const PICK_HAND = 1.12, HOOK_HAND = 1; // Sizes
 
 export class Hands {
-  constructor(scene, light, style) {
-    const worn = STYLES[style](light);
+  constructor(scene, light, style = 'mana') {
+    this.power = uniform(0); // Light in the veins
+    const worn = STYLES[style](light, this.power);
     this.left = new Arm(scene, worn, -1, PICK_HAND);
     this.right = new Arm(scene, worn, 1, PICK_HAND);
     this.hook = new Arm(scene, worn, 1, HOOK_HAND);
@@ -257,13 +261,15 @@ export class Hands {
   _hold(arm, tool, { at, tilt }, from, camera, yaw) {
     arm.root.visible = tool.visible;
     if (!tool.visible) return;
+    arm.root.scale.setScalar(tool.scale.x < 0.01 ? 1e-6 : arm.size); // The hook starts out at size 0 to load its shaders, and the hands with it
     this._center.copy(at).multiply(tool.scale).applyQuaternion(tool.quaternion).add(tool.position);
     this._up.set(0, Math.cos(tilt), Math.sin(tilt)).applyQuaternion(tool.quaternion);
     this._elbow.copy(from).setX(from.x * arm.side).applyAxisAngle(UP, yaw).add(camera.position);
     arm.update(this._center, this._up, this._elbow);
   }
 
-  update({ picks, hook, camera, yaw }) {
+  update(dt, { picks, hook, camera, yaw, manaLight }) {
+    this.power.value += (manaLight - this.power.value) * (1 - Math.exp(-dt * FILL));
     this._hold(this.left, picks.hands[0].mesh, picks.grip, PICK_ELBOW, camera, yaw);
     this._hold(this.right, picks.hands[1].mesh, picks.grip, PICK_ELBOW, camera, yaw);
     this._hold(this.hook, hook.launcher, hook.grip, HOOK_ELBOW, camera, yaw);

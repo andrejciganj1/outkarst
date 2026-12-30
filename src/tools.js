@@ -107,7 +107,9 @@ export function launcher(light, r) {
   // The reel turns: two flanges with holes, wound with rope
   const turns = [];
   for (let i = 0; i < 4; i++) for (let k = 0; k < 2; k++) {
-    turns.push(place(new THREE.TorusGeometry(0.036 - k * 0.006, 0.0047, 8, 36), { at: [0, 0, -0.0135 + i * 0.009 + k * 0.0045] }));
+    const r = 0.036 - k * 0.006, turn = new THREE.TorusGeometry(r, 0.0047, 8, 36), { array } = turn.attributes.uv;
+    turn.setAttribute('at', new THREE.Float32BufferAttribute(array.map((_, j) => array[j ^ 1] * Math.PI * 2 * (j % 2 ? r : 1)), 2)); // For the twist of the cord
+    turns.push(place(turn, { at: [0, 0, -0.0135 + i * 0.009 + k * 0.0045] }));
   }
   const flange = (z) => {
     const shape = new THREE.Shape();

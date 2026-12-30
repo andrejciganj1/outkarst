@@ -45,7 +45,8 @@ function skinHeight({ p, along: x }) {
   return pores.add(noise(p.mul(60)).mul(0.0009)).sub(lines).sub(folds);
 }
 
-export function skin({ tone = 0x97694c, flush = 0x80463a, dirt = 0.6, veins = null } = {}) {
+// veins: their colour when lit; power: 0 dark .. 1 all of them, from the fingertips up to the elbow
+export function skin({ tone = 0x97694c, flush = 0x80463a, dirt = 0.6, veins = null, power = float(1) } = {}) {
   const nail = smoothstep(2.4, 2.5, along).mul(smoothstep(0.83, 0.93, back)).mul(onFinger);
   const blotches = noise(rest.mul(45)).mul(0.5).add(0.5);
   const grime = smoothstep(0.1, 0.55, noise(rest.mul(28)).add(noise(rest.mul(120)).mul(0.5))).mul(dirt)
@@ -65,8 +66,13 @@ export function skin({ tone = 0x97694c, flush = 0x80463a, dirt = 0.6, veins = nu
     const p = rest.mul(vec3(30, 30, 30)), bent = p.add(noise(p.mul(0.9)).mul(0.5)).add(noise(p.mul(3.1).add(4)).mul(0.12));
     const wide = abs(noise(bent)), thin = abs(noise(bent.mul(2.1).add(9)));
     const where = smoothstep(-0.3, 0.35, back.add(onFinger.oneMinus().mul(0.25))), beat = noise(p.mul(0.45).add(2)).mul(0.5).add(0.62).clamp(0.15, 1);
-    const vein = smoothstep(0.032, 0.006, wide).add(smoothstep(0.03, 0.006, thin).mul(0.35).mul(smoothstep(0.4, 0.1, wide)));
-    surface.light = c3(veins).mul(vein.mul(0.85).add(smoothstep(0.2, 0.0, wide).mul(0.07))).mul(where).mul(beat);
+    const vein = smoothstep(power.mul(0.022).add(0.02), 0.005, wide).add(smoothstep(0.03, 0.006, thin).mul(0.35).mul(smoothstep(0.4, 0.1, wide)));
+    // Metres from the fingertips, about 0.1 at the wrist
+    const up = max(reach, -0.1).add(0.1).add(max(along, 0).oneMinus().add(2).mul(0.03).sub(0.09).mul(onFinger)).add(noise(rest.mul(40)).mul(0.02));
+    const front = power.mul(0.4), lit = smoothstep(front, front.sub(0.07), up).mul(smoothstep(0, 0.08, power));
+    surface.color = mix(surface.color, surface.color.mul(vec3(0.42, 0.5, 0.62)), vein.min(1).mul(where).mul(0.7)); // Still there when dark
+    surface.light = c3(veins).mul(vein.mul(power.mul(1.2).add(0.2)).add(smoothstep(0.26, 0.0, wide).mul(power.pow2()).mul(0.16)))
+      .mul(where).mul(beat).mul(lit);
   }
   return surface;
 }
