@@ -21,7 +21,8 @@ npm run verify   # Live WebGPU check in headless Chrome (~70s): errors, CPU/GPU 
 2. While iterating, verify one scene (`npm run verify -- canyon`) or any spot (`npm run verify -- --at=x,z,yaw,pitch`). `--json` adds sample coordinates of mismatched terrain.
 3. For anything else at runtime, open `?debug=1` and use `window.__outkarst` (`player`, `world`, `watcher`, `laserTowers`, `parity()`, `frameStats()`).
 4. **Pushing to `main` deploys to the public site.** CI cannot run `verify` (no GPU), so run it locally first, once with `--dist` to test the built bundle.
-5. Known problems and next steps live in `ROADMAP.md`. Update it when you finish or discover something.
+5. Pictures the player took with `P` in a locally running game are in `screenshots/` (not in git), newest last. The `.json` beside each says where it was taken; its `url` opens the game there. When you run the game from a temporary copy for someone to play, set `OUTKARST_SCREENSHOTS` to the `screenshots/` folder of their real checkout (`tools/screenshots.mjs`).
+6. Known problems and next steps live in `ROADMAP.md`. Update it when you finish or discover something.
 
 ## Architecture
 

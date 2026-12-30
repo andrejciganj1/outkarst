@@ -507,7 +507,7 @@ window.addEventListener('mouseup', (e) => {
   }
 });
 
-function captureDebugScreenshot() {
+async function captureDebugScreenshot() {
   // Render fresh frame immediately so WebGL drawing buffer is populated
   draw();
 
@@ -551,12 +551,36 @@ function captureDebugScreenshot() {
   ctx.fillStyle = '#ffad66';
   ctx.fillText(line3, pad * 2, pad + lineH * 2.95);
 
+  const image = out.toDataURL('image/png');
+  const spot = `X:${Math.round(px)} Y:${Math.round(py)} Z:${Math.round(pz)}`;
+  const back = new URLSearchParams({
+    x: px.toFixed(1), y: py.toFixed(1), z: pz.toFixed(1), yaw: yawDeg, pitch: pitchDeg, mana: mana.count, autostart: 1,
+  });
+  const place = {
+    x: px, y: py, z: pz, yaw: yawDeg, pitch: pitchDeg, mana: mana.count,
+    arbiter: wState, exposed: watcher.isExposed, flashlight: player.flashlightOn,
+    url: `?${back}`, // Opens the game at this spot
+  };
+  if (await saveToFolder(image, place)) return showSaveToast(`SCREENSHOT IN FOLDER (${spot})`);
+
   const link = document.createElement('a');
   link.download = `outkarst_x${Math.round(px)}_y${Math.round(py)}_z${Math.round(pz)}.png`;
-  link.href = out.toDataURL('image/png');
+  link.href = image;
   link.click();
+  showSaveToast(`SCREENSHOT DOWNLOADED (${spot})`);
+}
 
-  showSaveToast(`SCREENSHOT SAVED (X:${Math.round(px)} Y:${Math.round(py)} Z:${Math.round(pz)})`);
+// Only the local server can do this (tools/screenshots.mjs); the public site downloads the picture
+async function saveToFolder(image, place) {
+  if (!['localhost', '127.0.0.1'].includes(window.location.hostname)) return false;
+  try {
+    const reply = await fetch('/__screenshot', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image, place }),
+    });
+    return reply.ok && Boolean((await reply.json()).file);
+  } catch {
+    return false;
+  }
 }
 
 // Hotkeys: Q (quick save), M (toggle minimap), E (disable tower), P (debug screenshot)
