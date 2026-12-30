@@ -45,6 +45,15 @@ export function sectorCovered(index, g, sector, hole) {
   return x > hole.x && x + last < hole.y && z > hole.z && z + last < hole.w;
 }
 
+// The first cell [x, z] of each tile of a ring, sector by sector, those next to the middle of the ring first
+export function tilesNearestFirst(g, sector, tile) {
+  const n = sectorsPerSide(g, sector), per = sector / tile;
+  const away = ([x, z]) => Math.hypot(x + tile / 2 - g / 2, z + tile / 2 - g / 2);
+  return Array.from({ length: n * n }, (_, i) => Array.from({ length: per * per }, (_, k) => [
+    (i % n) * sector + (k % per) * tile, Math.floor(i / n) * sector + Math.floor(k / per) * tile,
+  ]).sort((a, b) => away(a) - away(b)));
+}
+
 // Metres along the ground from a point to the square of a sector: center and size as in sectorSpheres
 export function sectorDistance(center, size, x, z) {
   return Math.hypot(Math.max(0, Math.abs(center.x - x) - size / 2), Math.max(0, Math.abs(center.z - z) - size / 2));

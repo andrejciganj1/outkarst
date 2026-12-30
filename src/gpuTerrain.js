@@ -1,7 +1,7 @@
 import * as THREE from 'three/webgpu';
 import { CRYSTAL_REACH, CRYSTAL_TABLE, fillCrystalTable } from './crystals.js';
 import { PULSAR_DIR } from './haze.js';
-import { nearestFirst, sectorCovered, sectorDistance, sectorSpheres, sectorsPerSide } from './sectors.js';
+import { nearestFirst, sectorCovered, sectorDistance, sectorSpheres, sectorsPerSide, tilesNearestFirst } from './sectors.js';
 import { SPAWN_X, SPAWN_Z, SPAWN_LAND, SANCTUM_X, SANCTUM_Z, TERRAIN_CFG, BOWL, REGIONS, SHELVES, CANYON, CAVES, HALL_PILLARS, SPIRES, ARCHES, DUNES, CRATER } from './terrainMath.js';
 
 // 5-Ring Nested GPU-Resident Clipmap 3D Volumetric Terrain Engine
@@ -17,7 +17,7 @@ const LOCAL_Y_SPAN = TERRAIN_CFG.LOCAL_Y_SPAN;
 
 const RING_CONFIGS = [
   // sector: voxels per side of the squares it is drawn in, a multiple of 4 (sectors.js). Ring 0 is one: the player stands
-  // in the middle of it, and 16 sectors made frames about 20% slower on an M1 Pro
+  // in the middle of it, and 16 sectors made frames about 20% slower on an M1 Pro. Its triangles are ordered instead (TILE)
   // g: voxels per side; each ring reaches g * voxelSize / 2 metres from the player
   { voxelSize: 5.0,   g: 128, gy: 124, maxVerts: 1_200_000, recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0, sector: 128 },
   { voxelSize: 10.0,  g: 192, gy: 84, maxVerts: 2_800_000,  recenterStep: 240,  castShadow: true,  receiveShadow: true,  holeMargin: 20, sector: 32 },
@@ -26,12 +26,17 @@ const RING_CONFIGS = [
   { voxelSize: 140.0, g: 128, gy: 52, maxVerts: 1_800_000,  recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 280, sector: 32 },
 ];
 
+// Quads are written in tiles of this many voxels per side, those next to the middle of the ring (the player) first. Rock
+// that is hidden behind nearer rock is then not shaded, except on Apple's GPUs, which sort that out by themselves
+const TILE = 32;
+
 const MAX_SECTORS = Math.max(...RING_CONFIGS.map(({ g, sector }) => sectorsPerSide(g, sector) ** 2));
-const EMIT_BYTES = 16 + MAX_SECTORS * 16;
+const MAX_TILES = Math.max(...RING_CONFIGS.map(({ g }) => (g / TILE) ** 2));
+const EMIT_BYTES = 16 + (MAX_SECTORS + MAX_TILES) * 16;
 
 const COMPUTE_WGSL = /* wgsl */ `
 struct Params {
-  origin: vec4<f32>,   // originX, originZ, voxelSizeXZ, voxels per side of a sector
+  origin: vec4<f32>,   // originX, originZ, voxelSizeXZ, 0
   dims: vec4<u32>,     // GX, GY, GZ, maxVerts
 };
 
@@ -70,8 +75,9 @@ struct Emit {
   count: atomic<u32>, // Vertices so far, may go past maxVerts
   first: u32,         // Where the current sector starts
   sector: u32,
-  pad: u32,
+  tile: u32,
   draws: array<vec4<u32>, ${MAX_SECTORS}>, // drawIndirect arguments per sector
+  tiles: array<vec4<u32>, ${MAX_TILES}>, // First voxel of each tile, in the order in which they are written
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -1342,9 +1348,7 @@ fn emitQuad(ia: u32, ib: u32, ic: u32, id: u32, flip: bool, cell: f32) {
 // Pass 4: Emit Quads directly into Three.js StorageBufferAttributes
 @compute @workgroup_size(4, 4, 4)
 fn emitQuads(@builtin(global_invocation_id) id: vec3<u32>) {
-  let size = u32(params.origin.w);
-  let perSide = params.dims.x / size;
-  let gid = id + vec3<u32>(emitted.sector % perSide, 0u, emitted.sector / perSide) * size;
+  let gid = id + emitted.tiles[emitted.tile].xyz;
   let gx = params.dims.x;
   let gy = params.dims.y;
   let gz = params.dims.z;
@@ -1399,6 +1403,11 @@ fn endSector() {
   emitted.draws[emitted.sector] = vec4<u32>(end - emitted.first, 1u, emitted.first, 0u);
   emitted.first = end;
   emitted.sector += 1u;
+}
+
+@compute @workgroup_size(1, 1, 1)
+fn nextTile() {
+  emitted.tile += 1u;
 }
 `;
 
@@ -1458,6 +1467,7 @@ export class GPUClipmapTerrain {
     this.pipeVerts   = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'computeVertices' } });
     this.pipeQuads   = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'emitQuads' } });
     this.pipeEnd     = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'endSector' } });
+    this.pipeTile    = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'nextTile' } });
 
     // Create the GPU-resident Clipmap Ring meshes using Three.js StorageBufferAttribute + IndirectStorageBufferAttribute
     this.version = 0;
@@ -1551,7 +1561,7 @@ export class GPUClipmapTerrain {
     f32[0] = originX;
     f32[1] = originZ;
     f32[2] = voxelSize;
-    f32[3] = sector;
+    f32[3] = 0;
     u32[4] = g; u32[5] = gy; u32[6] = g; u32[7] = maxVerts;
     this.device.queue.writeBuffer(this.paramsBuf, 0, this._pData);
     // The coarser rings are too far away for their crystals to be seen
@@ -1584,9 +1594,11 @@ export class GPUClipmapTerrain {
     yield;
 
     // 4. Quads: replaces the mesh
+    const tiles = tilesNearestFirst(g, sector, TILE);
+    tiles.flat().forEach(([x, z], i) => this._emitStart.set([x, 0, z, 0], 4 + (MAX_SECTORS + i) * 4));
     this.device.queue.writeBuffer(this.emitBuf, 0, this._emitStart);
-    const oneSector = [sector / 4, cells[1], sector / 4];
-    this._run(ring, ring.sectors.flatMap(() => [[this.pipeQuads, oneSector], [this.pipeEnd, [1, 1, 1]]]), (enc) => {
+    const oneTile = [TILE / 4, cells[1], TILE / 4];
+    this._run(ring, tiles.flatMap((own) => [...own.flatMap(() => [[this.pipeQuads, oneTile], [this.pipeTile, [1, 1, 1]]]), [this.pipeEnd, [1, 1, 1]]]), (enc) => {
       ring.sectors.forEach(({ drawBuf }, i) => enc.copyBufferToBuffer(this.emitBuf, 16 + i * 16, drawBuf, 0, 16));
     });
     sectorSpheres(originX, originZ, voxelSize, g, sector).forEach(({ x, y, z, radius }, i) => {

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
-import { sectorCovered, sectorSpheres, sectorsPerSide } from '../src/sectors.js';
+import { sectorCovered, sectorSpheres, sectorsPerSide, tilesNearestFirst } from '../src/sectors.js';
 import { getMacroElevation, TERRAIN_CFG } from '../src/terrainMath.js';
 
 test('everything in a sector lies inside its sphere, for all rings', () => {
@@ -36,4 +36,11 @@ test('only sectors that lie wholly in the hole are left out', () => {
       assert.equal(sectorCovered(i, g, sector, hole), all, `sector ${i}`);
     }
   }
+});
+
+test('tiles cover each sector once, those next to the player first', () => {
+  const [ring0] = tilesNearestFirst(128, 128, 32);
+  assert.equal(new Set(ring0.map(String)).size, 16);
+  assert.deepEqual(ring0.slice(0, 4).map(String).sort(), ['32,32', '32,64', '64,32', '64,64']);
+  assert.deepEqual(tilesNearestFirst(192, 32, 32)[7], [[32, 32]]);
 });
