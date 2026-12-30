@@ -597,7 +597,8 @@ kbd {
   color: rgba(228, 222, 213, 0.42);
 }
 
-#interact-prompt {
+#interact-prompt,
+#climb-prompt {
   position: fixed;
   top: 58%;
   left: 50%;
