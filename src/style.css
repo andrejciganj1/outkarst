@@ -211,9 +211,10 @@ body {
 }
 
 #exposure-bar-track {
-  width: 180px;
-  height: 3px;
-  background: rgba(255, 255, 255, 0.12);
+  width: clamp(160px, 100vw - 456px, 320px); /* Clear of the minimap */
+  height: 8px;
+  border-radius: 4px;
+  background: rgba(255, 255, 255, 0.16);
   overflow: hidden;
 }
 
@@ -252,11 +253,12 @@ body {
 /* The dim part is what mana can still add */
 #stamina-track {
   position: relative;
-  width: 160px;
-  height: 3px;
-  background: rgba(255, 255, 255, 0.1);
+  width: clamp(160px, 100vw - 456px, 320px); /* Clear of the minimap */
+  height: 10px;
+  border-radius: 5px;
+  background: rgba(255, 255, 255, 0.16);
   overflow: hidden;
-  opacity: 0.7;
+  opacity: 0.85;
 }
 
 #stamina-max {
