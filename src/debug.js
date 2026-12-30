@@ -4,9 +4,8 @@ import { buildCollisionChunks, CHUNK_WORLD_SIZE, VOXEL_SIZE } from './terrainMat
 
 // Copies a clipmap ring's emitted vertices back from the GPU (debug only: the game itself never reads back).
 async function readRingPositions(gpuTerrain, ringIndex) {
-  const { device, backend } = gpuTerrain;
+  const { device } = gpuTerrain;
   const ring = gpuTerrain.rings[ringIndex];
-  const posBuf = backend.get(ring.mesh.geometry.attributes.position).buffer;
 
   const read = async (src, size) => {
     const staging = device.createBuffer({ size, usage: GPUBufferUsage.COPY_DST | GPUBufferUsage.MAP_READ });
@@ -19,9 +18,10 @@ async function readRingPositions(gpuTerrain, ringIndex) {
     return copy;
   };
 
-  const count = new Uint32Array(await read(ring.indGpuBuf, 16))[0];
+  let count = 0; // The sectors follow each other without gaps
+  for (const { drawBuf } of ring.sectors) count += new Uint32Array(await read(drawBuf, 16))[0];
   if (count === 0) return new Float32Array(0);
-  return new Float32Array(await read(posBuf, count * 16));
+  return new Float32Array(await read(ring.posGpuBuf, count * 16));
 }
 
 // Buckets unique vertices inside the XZ box by 5m cell so nearest-vertex lookups stay local.
