@@ -6,7 +6,7 @@ import { MANA_SITES } from '../src/mana.js';
 
 globalThis.window ??= { addEventListener() {} };
 globalThis.document ??= { pointerLockElement: null };
-const { BOLT_TOWERS, BoltTowerManager, FORK } = await import('../src/boltTowers.js');
+const { BOLT_TOWERS, BoltTowerManager, FORK, SPIRE } = await import('../src/boltTowers.js');
 const { LaserTowerManager } = await import('../src/towers.js');
 
 const DT = 1 / 60;
@@ -87,6 +87,25 @@ test('turning round when a shard is near makes it miss, at a walk too', () => {
     assert.ok(fired >= 3);
     assert.equal(hits, 0, `at ${speed} m/s`);
   }
+});
+
+test('a shard explodes where it lands: near is deadly, further away or behind rock is not', () => {
+  const land = (x, wall = false) => {
+    const { manager: { bolts }, tower } = duel('spire', { seconds: 0 });
+    const y = tower.y, feet = new THREE.Vector3(x, y, 0), head = new THREE.Vector3(x, y + 1.5, 0);
+    const toGround = bolts._freeAlong;
+    // The wall stands 0.6m from where it lands, between there and the player
+    bolts._freeAlong = (bolt, max) => (wall && bolt.dir.x > 0 && (0.6 - bolt.pos.x) / bolt.dir.x < max ? (0.6 - bolt.pos.x) / bolt.dir.x : toGround(bolt, max));
+    bolts.launch({ from: new THREE.Vector3(0, y + 10, 0), dir: new THREE.Vector3(0, -1, 0), speed: 38, life: 3, turnRate: 0.001, blast: SPIRE.blast });
+    let hits = 0, explosions = 0;
+    for (let i = 0; i < 60; i++) bolts.update(DT, head, { feet, canSee: () => false, onHit: () => hits++, onImpact: (_, explodes) => { explosions += explodes; } });
+    assert.equal(explosions, 1);
+    assert.equal(bolts.list.length, 0);
+    return hits;
+  };
+  assert.equal(land(1.7), 1);
+  assert.equal(land(2.3), 0);
+  assert.equal(land(1.7, true), 0);
 });
 
 test('a shard that loses sight of the player flies on straight', () => {
