@@ -15,6 +15,15 @@ const CHARGE_TRACK_TIME = 0.65;  // tracks player while warning laser charges
 const CHARGE_LOCK_TIME = 0.55;   // aim locks in place so player can dodge/duck!
 const TOTAL_CHARGE_TIME = CHARGE_TRACK_TIME + CHARGE_LOCK_TIME; // 1.2s total telegraph
 const FIRE_DURATION = 0.30;
+// It aims at where the player will be this long from now: just after the shot starts, counted from the lock. Keeping
+// still or going straight on is a hit; a change of direction after the lock is a miss.
+const SHOT_LEAD = CHARGE_LOCK_TIME + 0.1;
+const LEAD_RATE = 8; // How fast it notices a change of direction, per second
+const AIM_BELOW_EYES = 0.5; // Aimed right at the eyes, the warning beam would be seen end-on: a dot instead of a line
+const FALL_GRAVITY = 22; // As in player.js
+const HOP_HEIGHT = 2.2; // A little more than a jump from the ground
+const HOP_MIDDLE = 1.2; // Aimed here, a shot catches someone who keeps hopping at any point of the hop
+const TELEPORT_SPEED = 200; // Faster than this is a load or a jump back, not movement
 const COOLDOWN_DURATION = 1.85;
 const BLAST_HIT_RADIUS = 2.4;
 const BEAM_SEGMENT_HIT_RADIUS = 1.15;
@@ -73,7 +82,7 @@ const TOWER_LAYOUT = [
   { id: 't41', x: 755, z: -6851 },
 ];
 
-// A beam is a ribbon turned towards the camera. Beams are aimed at the player's eyes, so a plain cylinder would fill
+// A beam is a ribbon turned towards the camera. Beams are aimed just below the player's eyes, so a plain cylinder would fill
 // half the screen; this one is never wider than a small angle, nor thinner than about a pixel far away.
 const BEAM_HALF_STEPS = 24;
 const BEAM_GLOW = 4; // Width of the glow, in beam widths
@@ -132,6 +141,10 @@ export class LaserTowerManager {
     this.towers = [];
     this._tmpDir = new THREE.Vector3();
     this._tmpTarget = new THREE.Vector3();
+    this._lead = new THREE.Vector3(); // From the player to where they will be when a shot locked now goes off
+    this._from = new THREE.Vector3(); // What the lead counts from: the head, but steady while the player hops
+    this._lastHead = new THREE.Vector3(NaN, NaN, NaN);
+    this._floorY = -Infinity; // Height of the head when last on the ground
     this._losRaycaster = new THREE.Raycaster();
     this._losTick = 0;
 
@@ -265,8 +278,7 @@ export class LaserTowerManager {
         state: 'IDLE', // 'IDLE' | 'CHARGING' | 'LOCKED_AIM' | 'FIRING' | 'COOLDOWN'
         timer: 0,
         aimPoint: new THREE.Vector3(),
-        aimSpread: new THREE.Vector3(),
-        leadTime: 0,
+        lead: new THREE.Vector3(),
         hitThisShot: false,
       });
     }
@@ -391,11 +403,30 @@ export class LaserTowerManager {
     this.loadSaveState([]);
   }
 
+  // From how the head really moved: player.velocity knows nothing of the slope underfoot
+  _predict(dt, player, head) {
+    if (dt <= 0) return;
+    const lead = this._lead.copy(head).sub(this._lastHead).divideScalar(dt);
+    this._lastHead.copy(head);
+    if (!(lead.length() < TELEPORT_SPEED)) lead.set(0, 0, 0); // Also when there was no last position
+    lead.multiplyScalar(SHOT_LEAD);
+    this._from.copy(head);
+    if (player.isGrounded) this._floorY = head.y;
+    else if (!player.isGrappling && !player.climber?.active) {
+      const above = head.y - this._floorY;
+      if (above >= 0 && above < HOP_HEIGHT) {
+        this._from.y = this._floorY + HOP_MIDDLE;
+        lead.y = 0;
+      } else lead.y -= FALL_GRAVITY * SHOT_LEAD * SHOT_LEAD / 2;
+    }
+  }
+
   update(dt, elapsed, player, callbacks) {
     this._losTick++;
     this.nearbyDisableTower = null;
     this.activeChargeLevel = 0;
     const playerVis = player.getVisibilityPoint();
+    this._predict(dt, player, playerVis);
 
     for (let i = 0; i < this.towers.length; i++) {
       const t = this.towers[i];
@@ -439,33 +470,24 @@ export class LaserTowerManager {
             t.state = 'CHARGING';
             t.timer = 0;
             t.hitThisShot = false;
-            // Random predictive lead + spread around the player so moving blindly can still walk into a shot!
-            t.leadTime = 0.15 + Math.random() * 0.55;
-            const spreadAng = Math.random() * Math.PI * 2;
-            const spreadRad = Math.random() * 3.8;
-            t.aimSpread.set(
-              Math.cos(spreadAng) * spreadRad,
-              (Math.random() - 0.5) * 0.8,
-              Math.sin(spreadAng) * spreadRad
-            );
-            t.aimPoint.copy(playerVis).add(t.aimSpread);
+            t.lead.set(0, 0, 0);
+            t.aimPoint.copy(playerVis);
+            t.aimPoint.y -= AIM_BELOW_EYES;
             if (callbacks?.onLaserChargeStart) callbacks.onLaserChargeStart();
           }
         }
       } else if (t.state === 'CHARGING') {
         t.timer += dt;
-        // Track predicted player path + random offset during initial charge; cancel if player ducks into cover!
+        // Track the predicted player path during initial charge; cancel if player ducks into cover!
         if (horizDist > TOWER_RANGE + 60 || onTowerRamp || !this._hasLineOfSight(t.emitterPos, playerVis)) {
           t.state = 'IDLE';
           t.beamMesh.visible = false;
           t.impactMesh.visible = false;
           continue;
         }
-        this._tmpTarget
-          .copy(playerVis)
-          .addScaledVector(player.velocity, t.leadTime)
-          .add(t.aimSpread);
-        t.aimPoint.lerp(this._tmpTarget, Math.min(1, dt * 8));
+        t.lead.lerp(this._lead, Math.min(1, dt * LEAD_RATE));
+        t.aimPoint.copy(this._from).add(t.lead);
+        t.aimPoint.y -= AIM_BELOW_EYES;
 
         const frac = t.timer / TOTAL_CHARGE_TIME;
         if (frac > this.activeChargeLevel) this.activeChargeLevel = frac;

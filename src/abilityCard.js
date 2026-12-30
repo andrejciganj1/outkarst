@@ -35,7 +35,7 @@ const CARDS = {
     title: 'LASER TOWER',
     lead: 'Get behind rock before it fires. One hit is the end.',
     points: () => [
-      'The thin red line shows where it aims. It follows you, then stops just before the shot: that is the moment to step out of the way.',
+      'The thin red line shows where you will be when it fires. When the line stops moving, dodge sideways: standing still or running straight on gets you hit.',
       `It shoots from up to ${TOWER_RANGE / 1000} km away.`,
       'To switch it off, walk up the ramp around it and press <kbd>E</kbd> at the top. It cannot hit you on the ramp.',
     ],
