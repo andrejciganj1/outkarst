@@ -15,7 +15,9 @@ import { findTopSurfaceY } from './volumetricWorld.js';
 // Fork: a light gathers between two horns, then a beam comes down beside the player and follows them, slower than
 // they walk, until they are behind something. Keep moving.
 export const HYDRA = { range: 600, charge: 1.1, shots: 6, interval: 0.36, cooldown: 2.4, speed: 110 };
-export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 5, speed: 46, turnRate: 0.8, bendRate: 1.7, coast: 0.25, life: 17 };
+// blast: metres around the place where a shard lands that kill, unless rock is in between. The turning goes with the speed:
+// at the same ratio, the bend stays as wide
+export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 8, speed: 38, turnRate: 0.66, bendRate: 1.4, coast: 0.3, life: 20, blast: 3 };
 // speed: metres per second over the ground (walking is 8); start: metres beside the player.
 // hide: seconds out of its sight that end the beam; it has no other end
 export const FORK = { range: 420, charge: 3.2, hide: 1, cooldown: 1.5, speed: 6.8, turnRate: 0.8, start: 24, reach: 900 };
@@ -330,7 +332,7 @@ export class BoltTowerManager {
       shard.grown = 0;
       _aim.copy(shard.mesh.position).setY(0).normalize(); // Straight out from the needle, and up
       _aim.y = 0.55;
-      this.bolts.launch({ from, dir: _aim, speed: rules.speed, life: rules.life, turnRate: rules.turnRate, bendRate: rules.bendRate, coast: rules.coast, owner: t });
+      this.bolts.launch({ from, dir: _aim, speed: rules.speed, life: rules.life, turnRate: rules.turnRate, bendRate: rules.bendRate, coast: rules.coast, blast: rules.blast, owner: t });
     }
     t.fired++;
     callbacks?.onFire?.(t.kind, from.distanceTo(player.position));
@@ -557,6 +559,7 @@ export class BoltTowerManager {
 
     this.scorch.update(dt, elapsed);
     const nearest = this.bolts.update(dt, head, {
+      feet: player.position,
       canSee: this._canSee, onHit: callbacks?.onHit, onPass: callbacks?.onPass, onImpact: callbacks?.onImpact,
     });
     // Faster beeps as a shard closes in: the player is often looking the other way

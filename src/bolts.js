@@ -11,13 +11,15 @@ const LOOK_AHEAD = 8; // Metres a homing shard checks for rock at a time: it tur
 const HIT_RADIUS = 1.15;
 const PASS_RADIUS = 11; // A miss closer than this is heard
 const FLASH_TIME = 0.28;
+const BLAST_TIME = 0.5;
+const SPARKS = 9;
 const LOSE_SIGHT_TIME = 0.5; // A shard that cannot see its target this long flies on straight
 const SIGHT_INTERVAL = 0.12;
 const COMMIT_RANGE = 75; // Metres from the player at which a shard starts to lose its grip, so that a late dodge works
 const COMMIT_TURN = 0.1; // How much of its turning is left right in front of the player
 const TRAIL_STEP = 0.12; // Seconds between the points of a trail
 const TRAIL_POINTS = 36; // Over four seconds: the whole bend
-const MAX_TRAIL = 12 * TRAIL_POINTS;
+const MAX_TRAIL = 12 * (TRAIL_POINTS + SPARKS);
 const _forward = new THREE.Vector3(0, 0, 1);
 const _want = new THREE.Vector3();
 const _axis = new THREE.Vector3();
@@ -35,10 +37,10 @@ function tailMaterial() {
   return material;
 }
 
-function trailMaterial() {
+function trailMaterial(opacity = 0.5) {
   const material = new THREE.MeshBasicNodeMaterial({ transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false });
   material.colorNode = vec3(0.48, 1, 0.045);
-  material.opacity = 0.5;
+  material.opacity = opacity;
   return material;
 }
 
@@ -90,6 +92,7 @@ export class Bolts {
     const piece = new THREE.CylinderGeometry(1, 1, 1, 6, 1, true);
     piece.rotateX(Math.PI / 2);
     this.trails = instanced(piece, trailMaterial(), MAX_TRAIL); // The path of each shard, so that one sees it turn
+    this.blasts = instanced(new THREE.IcosahedronGeometry(1, 3), trailMaterial(0.25));
     const map = createGlowTexture();
     this.glows = Array.from({ length: MAX_BOLTS }, () => {
       const glow = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -102,11 +105,12 @@ export class Bolts {
   }
 
   // owner: the tower it comes from, whose own walls do not stop it. turnRate: radians per second, for homing shards;
-  // bendRate: the same until it has come round to the player, which sets how far it swings out; coast: seconds before it starts to turn
-  launch({ from, dir, speed, life, owner, turnRate = 0, bendRate = turnRate, coast = 0 }) {
+  // bendRate: the same until it has come round to the player, which sets how far it swings out; coast: seconds before it starts to turn;
+  // blast: metres around the place where it lands that kill
+  launch({ from, dir, speed, life, owner, turnRate = 0, bendRate = turnRate, coast = 0, blast = 0 }) {
     if (this.list.length >= MAX_BOLTS) return null;
     const bolt = {
-      pos: from.clone(), prev: from.clone(), dir: dir.clone().normalize(), speed, life, owner, turnRate, bendRate, coast, trail: [], trailTimer: 0, aimed: false,
+      pos: from.clone(), prev: from.clone(), dir: dir.clone().normalize(), speed, life, owner, turnRate, bendRate, coast, blast, trail: [], trailTimer: 0, aimed: false,
       homing: turnRate > 0, unseen: 0, nextLook: 0, clear: 0, closest: Infinity, flash: 0,
     };
     // A straight one flies towards something that does not move, so that only needs finding once
@@ -132,6 +136,17 @@ export class Bolts {
       free = Math.min(free, this._ray.intersectObjects(solids, false)[0]?.distance ?? Infinity);
     }
     return free;
+  }
+
+  // Does the explosion of a bolt that has just landed reach the player? Only what stands in between protects them
+  _blastReaches(bolt, head, feet) {
+    if (segmentDistance(bolt.pos, feet, head) > bolt.blast) return false;
+    const from = bolt.pos.clone().addScaledVector(bolt.dir, -0.3); // Off the surface it landed on
+    return [0.3, 1].some((part) => {
+      const dir = feet.clone().lerp(head, part).sub(from);
+      const distance = dir.length();
+      return distance < 0.1 || this._freeAlong({ pos: from, dir: dir.divideScalar(distance) }, distance) >= distance;
+    });
   }
 
   _steer(bolt, dt, target, canSee) {
@@ -162,8 +177,8 @@ export class Bolts {
     bolt.dir.applyAxisAngle(_axis, Math.min(angle, rate * dt)).normalize();
   }
 
-  // target: the player's head. Returns the distance to the nearest shard that is after the player, or Infinity
-  update(dt, target, { canSee, onHit, onPass, onImpact } = {}) {
+  // target: the player's head; feet: where they stand. Returns the distance to the nearest shard that is after the player, or Infinity
+  update(dt, target, { feet = target, canSee, onHit, onPass, onImpact } = {}) {
     let nearest = Infinity;
     let hit = false;
     for (let i = this.list.length - 1; i >= 0; i--) {
@@ -196,7 +211,9 @@ export class Bolts {
       const distance = segmentDistance(target, bolt.prev, bolt.pos);
       if (distance < HIT_RADIUS) {
         hit = true;
-        bolt.flash = FLASH_TIME;
+        bolt.exploded = bolt.blast > 0;
+        bolt.flash = bolt.exploded ? BLAST_TIME : FLASH_TIME;
+        if (bolt.exploded) onImpact?.(distance, true);
         continue;
       }
       // Heard as it goes by, once
@@ -207,8 +224,10 @@ export class Bolts {
       bolt.closest = Math.min(bolt.closest, distance);
       if (bolt.homing) nearest = Math.min(nearest, distance);
       if (ends || bolt.life <= 0) {
-        bolt.flash = FLASH_TIME;
-        if (ends) onImpact?.(bolt.pos.distanceTo(target));
+        bolt.exploded = ends && bolt.blast > 0;
+        bolt.flash = bolt.exploded ? BLAST_TIME : FLASH_TIME;
+        if (bolt.exploded && this._blastReaches(bolt, target, feet)) hit = true;
+        if (ends) onImpact?.(bolt.pos.distanceTo(target), bolt.exploded);
       }
     }
     this._draw(target);
@@ -217,13 +236,29 @@ export class Bolts {
   }
 
   _draw(eye) {
-    let bodies = 0, shards = 0, tails = 0, trails = 0;
+    let blasts = 0, bodies = 0, shards = 0, tails = 0, trails = 0;
     this.glows.forEach((glow, i) => {
       const bolt = this.list[i];
       glow.visible = Boolean(bolt);
       if (!bolt) return;
       const away = bolt.pos.distanceTo(eye);
       glow.position.copy(bolt.pos);
+      if (bolt.exploded) {
+        // A ball as wide as what it kills, and sparks thrown back from the surface
+        const age = 1 - bolt.flash / BLAST_TIME, grown = 1 - (1 - age) ** 3;
+        this.blasts.setMatrixAt(blasts++, _matrix.compose(bolt.pos, _q.identity(), _scale.setScalar(bolt.blast * Math.min(1, grown * 1.6) * Math.min(1, (1 - age) * 2))));
+        glow.scale.setScalar(bolt.blast * (3 + 3 * grown));
+        glow.material.opacity = (1 - age) * Math.min(1, Math.max(0, (away - 2) / 10));
+        for (let n = 0; n < SPARKS && trails < MAX_TRAIL; n++) {
+          const turn = n * 2.4, z = 1 - (2 * n + 1) / SPARKS;
+          _axis.set(Math.cos(turn) * Math.sqrt(1 - z * z), z, Math.sin(turn) * Math.sqrt(1 - z * z));
+          if (_axis.dot(bolt.dir) > 0) _axis.addScaledVector(bolt.dir, -2 * _axis.dot(bolt.dir));
+          const width = Math.max(0.07, away * 0.002) * (1 - age);
+          _q2.setFromUnitVectors(_forward, _axis);
+          this.trails.setMatrixAt(trails++, _matrix.compose(_pos.copy(bolt.pos).addScaledVector(_axis, 0.4 + bolt.blast * 1.5 * grown), _q2, _scale.set(width, width, 1.4 * (1 - age) + 0.1)));
+        }
+        return;
+      }
       if (bolt.flash > 0) {
         const left = bolt.flash / FLASH_TIME;
         glow.scale.setScalar(4 + 9 * (1 - left));
@@ -251,7 +286,7 @@ export class Bolts {
       });
       this.tails.setMatrixAt(tails++, _matrix.compose(_pos.copy(bolt.pos).addScaledVector(bolt.dir, -1.4), _q, _scale.set(0.5, 0.5, length)));
     });
-    for (const [mesh, count] of [[this.bodies, bodies], [this.shards, shards], [this.tails, tails], [this.trails, trails]]) {
+    for (const [mesh, count] of [[this.blasts, blasts], [this.bodies, bodies], [this.shards, shards], [this.tails, tails], [this.trails, trails]]) {
       // Not mesh.count: three r170 builds the shader for the count it first sees, and later ones would stay invisible
       mesh.instanceMatrix.array.fill(0, count * 16);
       mesh.visible = count > 0;

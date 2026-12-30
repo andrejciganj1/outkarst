@@ -235,7 +235,7 @@ function step(dt) {
     onCharge: (kind) => audio.playBoltCharge(kind),
     onFire: (kind, distance) => audio.playBoltFire(kind, distance),
     onPass: (distance) => audio.playBoltPass(distance),
-    onImpact: (distance) => audio.playBoltImpact(distance),
+    onImpact: (distance, explodes) => audio.playBoltImpact(distance, explodes),
     onHoming: (distance) => audio.playHomingBeep(distance),
     onHit: (kind) => hit(kind === 'fork' ? 'BURNED BY THE BEAM' : 'SHOT'),
   });

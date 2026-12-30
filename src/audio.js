@@ -507,7 +507,13 @@ export class DreadAudio {
     this._sweep({ type: 'sawtooth', from: 760, to: 210, time: 0.22, gain: 0.2 / (1 + distance / 4), cutoff: 1800 });
   }
 
-  playBoltImpact(distance) {
+  playBoltImpact(distance, explodes = false) {
+    if (explodes) {
+      const gain = 0.5 / (1 + distance / 40);
+      this._sweep({ type: 'sawtooth', from: 340, to: 38, time: 0.22, gain: gain * 0.6, cutoff: 1400 });
+      this._sweep({ type: 'sine', from: 120, to: 30, time: 0.7, gain });
+      return;
+    }
     if (distance < 160) this._sweep({ type: 'triangle', from: 210, to: 45, time: 0.3, gain: 0.3 / (1 + distance / 18), cutoff: 900 });
   }
 
