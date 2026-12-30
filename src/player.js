@@ -84,6 +84,7 @@ export class Player {
     this.manaLight = 0; // 0..1: in the veins of the hands, also by the mana
     this.stamina = this.maxStamina;
     this.staminaExhausted = false;
+    this._outOfBreath = false; // Sprinted until the bar was empty, and still holding Shift
     this.speedBoostTimer = 0;
     this.isGrounded = true;
     this.isCrouching = false;
@@ -437,13 +438,16 @@ export class Player {
     // No rest between leaving a wall and landing, or hopping up it would be free
     if (climbing) this._offWall = true;
     else if (this.isGrounded) this._offWall = false;
-    const wantsSprint = this.keys.sprint && !climbing && hasInput && !this.isCrouching && !this.staminaExhausted;
-    if (wantsSprint && this.stamina > 0.02) {
+    // Out of breath: walk until Shift is let go or the bar is full. Sprinting again on the first bit of stamina would
+    // switch speed and view back and forth for as long as Shift is held.
+    if (!this.keys.sprint || this.stamina >= this.maxStamina) this._outOfBreath = false;
+    const wantsSprint = this.keys.sprint && !climbing && hasInput && !this.isCrouching && !this.staminaExhausted && !this._outOfBreath;
+    if (wantsSprint) {
       this.isSprinting = true;
       if (this.speedBoostTimer <= 0) {
         this.stamina = Math.max(0, this.stamina - dt * 0.22);
         if (this.stamina <= 0.01) {
-          this.staminaExhausted = true;
+          this.staminaExhausted = this._outOfBreath = true;
           this.isSprinting = false;
         }
       }
