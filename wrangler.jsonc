@@ -1,0 +1,7 @@
+{
+  "name": "outkarst",
+  "compatibility_date": "2026-11-16",
+  "workers_dev": false,
+  "assets": { "directory": "./dist" },
+  "routes": [{ "pattern": "outkarst.gubitakvremena.com", "custom_domain": true }]
+}
