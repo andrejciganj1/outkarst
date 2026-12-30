@@ -10,7 +10,8 @@ import { LaserTowerManager } from './towers.js';
 import { createSky } from './sky.js';
 import { AbilityCard } from './abilityCard.js';
 import { softGround } from './terrainMath.js';
-import { ResolutionControl, resolutionSteps } from './quality.js';
+import { uCoarse } from './terrainMaterial.js';
+import { firstStep, frameCost, ResolutionControl, resolutionSteps, savings } from './quality.js';
 import { saveToFolder } from './saveToFolder.js';
 import { createSoftGlow } from './softGlow.js';
 
@@ -28,7 +29,13 @@ renderer.setPixelRatio(RATIOS.steps[RATIOS.start]);
 const resolution = new ResolutionControl(RATIOS.steps, (ratio) => {
   renderer.setPixelRatio(ratio);
   sky.setPixelRatio(ratio);
+  const { spare, coarse } = savings(ratio, RATIOS.steps[RATIOS.start]);
+  uCoarse.value = coarse;
+  if (softGlow && spare !== spared) softGlow.show(!spare);
+  watcher.shadowPause = spare ? 4 : 1;
+  spared = spare;
 }, RATIOS.start);
+let spared = false;
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -60,6 +67,8 @@ const sky = createSky(scene);
 
 // ?glow=0 turns the soft glow off, to compare looks and frame times
 const softGlow = new URLSearchParams(window.location.search).get('glow') === '0' ? null : createSoftGlow(renderer, scene, camera);
+// ?sharpness=0.5 keeps the picture at that share of the normal resolution, as weak GPUs get it (quality.js)
+const FIXED_SHARPNESS = Number(new URLSearchParams(window.location.search).get('sharpness')) || 0;
 const draw = () => (softGlow ? softGlow.render() : renderer.render(scene, camera));
 
 // =========================================================
@@ -739,12 +748,33 @@ let minimapAccum = 0;
 const DEBUG_HANDLE = new URLSearchParams(window.location.search).get('debug') === '1';
 const perf = { cpuMs: [], frameMs: [], lastStart: 0 };
 
+// Subtle slow cinematic camera pan on the Title screen looking across the continent toward the Arbiter
+function showTitleView() {
+  camera.position.set(player.position.x + Math.sin(elapsed * 0.08) * 18, player.position.y + 8.5, player.position.z + 8);
+  camera.lookAt(SANCTUM_POS.x, 1150, SANCTUM_POS.z);
+}
+
+const setSharpness = (share) => resolution.apply(share * RATIOS.steps[RATIOS.start]);
+
+// A weak GPU starts at a lower resolution, instead of stuttering until ResolutionControl has found it
+async function chooseResolution() {
+  if (FIXED_SHARPNESS) return setSharpness(FIXED_SHARPNESS);
+  if (DEBUG_HANDLE) return; // Tests compare pictures
+  if (gameState === 'TITLE') showTitleView();
+  sky.update(0, camera.position);
+  const ms = await frameCost(() => {
+    renderer._nodes.nodeFrame.update(); // three.js draws the scene for the glow once per displayed frame
+    draw();
+  }, () => renderer.backend.device.queue.onSubmittedWorkDone());
+  resolution.begin(firstStep(RATIOS, ms), ms);
+}
+
 function animate(frameTime = performance.now()) {
   requestAnimationFrame(animate);
   const frameStart = DEBUG_HANDLE ? performance.now() : 0;
   // Time between displayed frames, not between runs of this function: those vary by several ms, which shakes the view near walls
   const dt = lastFrameTime ? Math.max(0, Math.min((frameTime - lastFrameTime) / 1000, 0.05)) : 0;
-  if (lastFrameTime && gameState === 'PLAYING') resolution.frame(frameTime - lastFrameTime);
+  if (lastFrameTime && gameState === 'PLAYING' && !FIXED_SHARPNESS) resolution.frame(frameTime - lastFrameTime);
   lastFrameTime = frameTime;
   elapsed += dt;
 
@@ -853,15 +883,7 @@ function animate(frameTime = performance.now()) {
     watcher.update(dt * 0.5, elapsed, player, {});
     audio.update(dt, watcher, false);
 
-    // Subtle slow cinematic camera pan on the Title screen looking across the continent toward the Arbiter
-    if (gameState === 'TITLE') {
-      camera.position.set(
-        player.position.x + Math.sin(elapsed * 0.08) * 18,
-        player.position.y + 8.5,
-        player.position.z + 8
-      );
-      camera.lookAt(SANCTUM_POS.x, 1150, SANCTUM_POS.z);
-    }
+    if (gameState === 'TITLE') showTitleView();
   }
 
   sky.update(elapsed, camera.position);
@@ -938,6 +960,10 @@ async function bootGame() {
     [...laserTowers.towers, ...boltTowers.towers]
   );
 
+  setLoadingProgress(97, 'TESTING THE GRAPHICS CARD...');
+  await nextFrame();
+  await chooseResolution();
+
   setLoadingProgress(100, 'READY (WEBGPU)');
   await nextFrame();
 
@@ -981,7 +1007,7 @@ async function bootGame() {
   if (DEBUG_HANDLE) {
     const { installDebugHandle } = await import('./debug.js');
     installDebugHandle({
-      world, watcher, laserTowers, boltTowers, player, mana, minimap, renderer, scene, camera, perf, softGlow,
+      world, watcher, laserTowers, boltTowers, player, mana, minimap, renderer, scene, camera, perf, softGlow, setSharpness,
       get gameState() { return gameState; },
     });
   }

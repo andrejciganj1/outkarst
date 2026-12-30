@@ -1,5 +1,6 @@
 // Debug/verification handle, loaded only with ?debug=1 (see tools/verify.mjs).
 // Exposes live game state as window.__outkarst plus a CPU <-> GPU terrain parity check.
+import { frameCost } from './quality.js';
 import { buildCollisionChunks, CHUNK_WORLD_SIZE, VOXEL_SIZE } from './terrainMath.js';
 
 // Copies a clipmap ring's emitted vertices back from the GPU (debug only: the game itself never reads back).
@@ -153,11 +154,49 @@ function frameStats(perf, n = 120) {
   });
 }
 
+// GPU time, not tied to the screen's refresh rate: ms per frame at shares of the normal resolution, and of the steps in
+// which a ring is rebuilt while walking (each has to fit into a frame along with the picture).
+async function gpuCost({ renderer, softGlow, scene, camera, world, setSharpness }, shares = [1, 0.5]) {
+  const { queue } = renderer.backend.device, { gpuTerrain } = world;
+  const done = () => queue.onSubmittedWorkDone();
+  const draw = () => {
+    renderer._nodes.nodeFrame.update();
+    if (softGlow) softGlow.render(); else renderer.render(scene, camera);
+  };
+  const round = (ms) => +ms.toFixed(2);
+  const frameMs = {}, rebuildMs = [];
+  for (const share of shares) {
+    setSharpness(share);
+    frameMs[share] = round(await frameCost(draw, done));
+  }
+  setSharpness(1);
+  const { update } = world;
+  world.update = () => {}; // Or the game loop would start a rebuild of its own in between
+  try {
+    for (const ring of gpuTerrain.rings.slice(0, 2)) {
+      const steps = [];
+      const job = gpuTerrain._rebuild(ring, ring.centerX, ring.centerZ);
+      for (let ended = false; !ended;) {
+        await done();
+        const start = performance.now();
+        ended = job.next().done;
+        await done();
+        steps.push(performance.now() - start);
+      }
+      rebuildMs.push({ steps: steps.length, slowest: round(Math.max(...steps)), total: round(steps.reduce((a, b) => a + b)) });
+    }
+  } finally {
+    world.update = update;
+  }
+  return { frameMs, rebuildMs };
+}
+
 export function installDebugHandle(refs) {
   // Assign onto refs (not a spread) so live getters such as gameState keep working
   window.__outkarst = Object.assign(refs, {
     parity: (tolerance) => liveParity(refs, tolerance),
     survey: (from, to, seed) => survey(refs.world, from, to, seed),
+    gpuCost: (shares) => gpuCost(refs, shares),
     frameStats: (n) => frameStats(refs.perf, n),
   });
 }

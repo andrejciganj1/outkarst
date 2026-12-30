@@ -11,7 +11,6 @@ const CRYSTALS = 2;
 const TAP = 1 / (3 * 360); // The glow is worked out on 360 lines: nine samples for each point, or small lights flicker
 
 export function createSoftGlow(renderer, scene, camera) {
-  crystalBoost.value = CRYSTALS;
   const post = new THREE.PostProcessing(renderer);
   const color = pass(scene, camera).getTextureNode();
   let bright = vec4(0);
@@ -21,6 +20,13 @@ export function createSoftGlow(renderer, scene, camera) {
       bright = bright.add(c.mul(smoothstep(FROM, FULL, max(c.r, max(c.g, c.b)))).min(BRIGHTEST));
     }
   }
-  post.outputNode = color.add(bloom(bright.div(9), STRENGTH, RADIUS, 0));
-  return { render: () => post.render() };
+  const glowing = color.add(bloom(bright.div(9), STRENGTH, RADIUS, 0));
+  // Without the glow, for weak GPUs, it is the same picture of the scene, so switching compiles next to nothing
+  const show = (on) => {
+    crystalBoost.value = on ? CRYSTALS : 1;
+    post.outputNode = on ? glowing : color;
+    post.needsUpdate = true;
+  };
+  show(true);
+  return { show, render: () => post.render() };
 }

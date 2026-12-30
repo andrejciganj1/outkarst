@@ -224,6 +224,7 @@ export class Watcher {
     this.focusLight.shadow.normalBias = 2.5;
     this.focusLight.shadow.focus = BEAM_SHADOW_MARGIN;
     this.focusLight.shadow.autoUpdate = false;
+    this.shadowPause = 1; // More on weak GPUs, for which drawing them is a jolt (main.js)
     this._shadowsOf = this._beamShadowOf = -1; // Terrain version in each shadow map
     this._sunDrawn = this._beamDrawn = -Infinity;
     this._sunAt = new THREE.Vector3(Infinity, 0, 0);
@@ -310,7 +311,7 @@ export class Watcher {
   // drawn again only when the player has moved on or the terrain mesh was replaced.
   _updateSun(playerPos, eyeToPlayerDir, elapsed) {
     const { version } = this.world.gpuTerrain;
-    if (elapsed - this._sunDrawn < SHADOW_MAX_AGE && this._shadowsOf === version && this._sunAt.distanceToSquared(playerPos) < SUN_STEP * SUN_STEP) return;
+    if (elapsed - this._sunDrawn < SHADOW_MAX_AGE * this.shadowPause && this._shadowsOf === version && this._sunAt.distanceToSquared(playerPos) < (SUN_STEP * Math.min(2, this.shadowPause)) ** 2) return;
     this._sunDrawn = elapsed;
     this._shadowsOf = version;
     this._sunAt.copy(playerPos);
@@ -323,7 +324,7 @@ export class Watcher {
     if (Math.hypot(this.focusPos.x - playerPos.x, this.focusPos.z - playerPos.z) > SHADOW_ROCK_REACH) return;
     const { version } = this.world.gpuTerrain;
     const turned = this._beamShadowDir.angleTo(this.currentDir);
-    if (elapsed - this._beamDrawn < SHADOW_MAX_AGE && this._beamShadowOf === version && turned < BEAM_HALF_ANGLE * (BEAM_SHADOW_MARGIN - 1) * 0.9) return;
+    if (elapsed - this._beamDrawn < SHADOW_MAX_AGE * this.shadowPause && this._beamShadowOf === version && turned < BEAM_HALF_ANGLE * (BEAM_SHADOW_MARGIN - 1) * 0.9) return;
     this._beamDrawn = elapsed;
     this._beamShadowOf = version;
     this._beamShadowDir.copy(this.currentDir);

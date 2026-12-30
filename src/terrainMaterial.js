@@ -192,16 +192,20 @@ const CAVE_GLOW_DIR = vec3(0.48, -0.60, -0.64);
 
 const ARBITER_EYE = vec3(SANCTUM_X, 1920, SANCTUM_Z);
 
+// Above 1 at a lowered resolution: the relief then fades out nearer by, as its features shrink to a pixel sooner
+export const uCoarse = uniform(1);
+
 // The vertex 'color' attribute holds packed numbers: colour (negative for sand), smooth normal, daylight, crystal light
 // (see emitQuad in gpuTerrain.js).
 // All close-up detail is generated per pixel here.
 export function createTerrainMaterial() {
   const data = vertexColor();
   const dist = positionWorld.distance(cameraPosition).toVar('terrainDistance');
+  const seenFrom = dist.mul(uCoarse).toVar('terrainDetailDistance');
   const sand = varying(select(data.x.lessThan(0), 1, 0).toFloat(), 'terrainSand');
-  const detail = select(sand.greaterThan(0.5), sandDetail(positionWorld, dist), rockDetail(positionWorld, dist)).toVar('surfaceDetailValue');
+  const detail = select(sand.greaterThan(0.5), sandDetail(positionWorld, seenFrom), rockDetail(positionWorld, seenFrom)).toVar('surfaceDetailValue');
   const smoothNormal = varying(unpackNormal(data.y), 'terrainSmoothNormal');
-  const layers = select(sand.greaterThan(0.5), vec4(0), farDetail(positionWorld, dist, smoothNormal.y)).toVar('farDetailValue');
+  const layers = select(sand.greaterThan(0.5), vec4(0), farDetail(positionWorld, seenFrom, smoothNormal.y)).toVar('farDetailValue');
   // Not normalWorld: it breaks on geometry without a normal attribute in three r170
   const facet = positionWorld.dFdx().cross(positionWorld.dFdy()).normalize();
   const normal = shadingNormal(facet, smoothNormal, detail.xyz.add(layers.xyz), dist).toVar('terrainNormalValue');

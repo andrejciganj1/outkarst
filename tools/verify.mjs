@@ -6,7 +6,8 @@
 //   npm run verify -- spawn canyon      named scenes
 //   npm run verify -- --at=120,3870,0,-8     ad-hoc x,z[,yaw,pitch]
 //   npm run verify -- --dist           test the production build in dist/ instead of the dev server
-//   options: --out=<dir> (default .verify)  --json  CHROME_PATH=<binary>
+//   options: --size=<w>x<h> of the window (default 1280x720)
+//            --out=<dir> (default .verify)  --json  CHROME_PATH=<binary>
 import { spawn } from 'node:child_process';
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
@@ -85,7 +86,7 @@ async function launchChrome() {
   chromeProfile = profile;
   const proc = chromeProc = spawn(CHROME, [
     '--headless=new', '--enable-unsafe-webgpu', ...(process.platform === 'darwin' ? ['--use-angle=metal'] : []),
-    '--remote-debugging-port=0', `--user-data-dir=${profile}`, '--window-size=1280,720',
+    '--remote-debugging-port=0', `--user-data-dir=${profile}`, `--window-size=${(opt('size') ?? '1280x720').replace('x', ',')}`,
     '--no-first-run', '--no-default-browser-check', '--disable-background-networking', '--disable-sync',
     '--disable-extensions', '--mute-audio', 'about:blank',
   ], { stdio: 'ignore' });
@@ -238,6 +239,7 @@ async function runScene(port, base, name) {
     writeFileSync(result.screenshot, Buffer.from(shot.data, 'base64'));
     result.parity = await page.evaluate('__outkarst.parity()');
     result.perf = await page.evaluate('__outkarst.frameStats(90)');
+    result.gpu = await page.evaluate('__outkarst.gpuCost()');
     result.state = await page.evaluate('__outkarst.gameState');
     if (SCENES[name].play) result.failures.push(...(await playCheck(page)));
     const worst = Math.max(result.parity.cpuOnlyPct, result.parity.gpuOnlyPct);
@@ -264,12 +266,13 @@ try {
     const r = await runScene(chrome.port, base, name);
     results.push(r);
     if (!args.includes('--json')) {
-      const p = r.parity, f = r.perf;
+      const p = r.parity, f = r.perf, g = r.gpu;
       console.log(`${r.failures.length ? 'FAIL' : 'ok  '} ${name.padEnd(10)}` +
         (r.survey ? ` ${r.survey.places} places, ${r.survey.bad.length} mismatched` +
           r.survey.tolerated.map((t) => `\n       tolerated as rounding: ${t.pct}% (${t.missed} vertices) at --at=${t.x},${t.z}`).join('') : '') +
         (p ? ` parity cpuOnly ${p.cpuOnlyPct}% gpuOnly ${p.gpuOnlyPct}% of ${p.gpuVerts}` : '') +
-        (f ? ` | js ${f.cpuMedianMs}/${f.cpuP95Ms}ms frame ${f.frameMedianMs}/${f.frameP95Ms}ms (median/p95)` : ''));
+        (f ? ` | js ${f.cpuMedianMs}/${f.cpuP95Ms}ms frame ${f.frameMedianMs}/${f.frameP95Ms}ms (median/p95)` : '') +
+        (g ? ` | gpu ${Object.entries(g.frameMs).map(([share, ms]) => `${ms}ms at ${share}`).join(', ')}, rebuild steps up to ${g.rebuildMs.map((r) => r.slowest).join('/')}ms` : ''));
       for (const e of r.failures) console.log(`       ${String(e).split('\n').slice(0, 4).join('\n       ')}`);
     }
   }

@@ -44,3 +44,16 @@ export function sectorCovered(index, g, sector, hole) {
   const x = (index % n) * sector, z = Math.floor(index / n) * sector, last = sector - 1;
   return x > hole.x && x + last < hole.y && z > hole.z && z + last < hole.w;
 }
+
+// Metres along the ground from a point to the square of a sector: center and size as in sectorSpheres
+export function sectorDistance(center, size, x, z) {
+  return Math.hypot(Math.max(0, Math.abs(center.x - x) - size / 2), Math.max(0, Math.abs(center.z - z) - size / 2));
+}
+
+// Order in which three.js draws what is not see-through: as usual, but sectors (userData.away, in metres) nearest first.
+// Rock that is hidden behind what was drawn before it costs no shading then. Apple's graphics chips do without, most
+// others need it.
+export function nearestFirst(a, b) {
+  return a.groupOrder - b.groupOrder || a.renderOrder - b.renderOrder || a.material.id - b.material.id
+    || (a.object.userData.away ?? 0) - (b.object.userData.away ?? 0) || a.z - b.z || a.id - b.id;
+}

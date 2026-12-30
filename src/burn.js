@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { attribute, cameraProjectionMatrix, cameraViewMatrix, float, max, smoothstep, uniform, uniformArray, uv, varying, vec3, vec4, wgslFn } from 'three/tsl';
+import { attribute, cameraProjectionMatrix, cameraViewMatrix, float, max, smoothstep, uniform, uniformArray, varying, vec3, vec4, wgslFn } from 'three/tsl';
 import { findTopSurfaceY } from './terrainMath.js';
 
 // The ground where the Arbiter looks: glowing veins in the rock (drawn by the terrain material), a trail that cools
@@ -49,10 +49,10 @@ export class Particles {
     this.next = 0;
     this.items = Array.from({ length: count }, () => ({ life: 0, age: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 1, grow: 0, r: 1, g: 1, b: 1, alpha: 1, cool: 1 }));
     const geometry = new THREE.InstancedBufferGeometry();
-    const quad = new THREE.PlaneGeometry(1, 1);
-    geometry.setIndex(quad.index);
-    geometry.setAttribute('position', quad.attributes.position);
-    geometry.setAttribute('uv', quad.attributes.uv);
+    // Eight corners around the round puff: a square has a fifth more to shade, all of it empty
+    const disc = new THREE.CircleGeometry(0.5 / Math.cos(Math.PI / 8), 8);
+    geometry.setIndex(disc.index);
+    geometry.setAttribute('position', disc.attributes.position);
     this.place = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4).setUsage(THREE.DynamicDrawUsage);
     this.color = new THREE.InstancedBufferAttribute(new Float32Array(count * 4), 4).setUsage(THREE.DynamicDrawUsage);
     geometry.setAttribute('place', this.place);
@@ -63,7 +63,7 @@ export class Particles {
     const view = cameraViewMatrix.mul(vec4(place.xyz, 1)).xyz;
     material.vertexNode = cameraProjectionMatrix.mul(vec4(view.add(vec3(attribute('position', 'vec3').xy.mul(place.w), 0)), 1));
     const tint = varying(attribute('tint', 'vec4'));
-    const r = uv().sub(0.5).length().mul(2);
+    const r = varying(attribute('position', 'vec3').xy).length().mul(2);
     material.colorNode = tint.xyz;
     material.opacityNode = float(1).sub(smoothstep(0.1, 1, r)).mul(tint.w).mul(smoothstep(fade[0], fade[1], varying(view.z.negate())));
     this.mesh = new THREE.Mesh(geometry, material);
