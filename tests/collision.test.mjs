@@ -97,3 +97,41 @@ test('loadNow fills all nine chunks synchronously', () => {
   cache.loadNow(-40, 10460);
   assert.equal(cache.meshesNear(-40, 10460).length, 9);
 });
+
+test('prepared places are ready at once, and what the player needs now is built first', () => {
+  const workers = fakeWorkers();
+  const cache = new CollisionCache(workers.create);
+  cache.update(at(0), at(0));
+  cache.prepare([{ x: at(20), z: at(5) }, { x: at(1), z: at(0) }]);
+  const order = [];
+  while (workers.jobs.length) { order.push(workers.jobs[0].job.cx); workers.finish(); }
+  assert.ok(order.slice(0, 9).every((cx) => Math.abs(cx) <= 1), `built in the order ${order}`);
+  assert.equal(order.length, 9 + 9 + 3, 'chunks shared between places are built once');
+  const { mesh } = cache.ahead.get('20,5');
+  cache.loadNow(at(20), at(5));
+  assert.equal(cache.chunks.get('20,5').mesh, mesh, 'built again');
+  assert.equal(cache.meshesNear(at(20), at(5)).length, 9);
+});
+
+test('a jump before the chunks are ready still finds the ground', () => {
+  const workers = fakeWorkers();
+  const cache = new CollisionCache(workers.create);
+  cache.prepare([{ x: -40, z: 7500 }]);
+  workers.finish();
+  cache.loadNow(-40, 7500);
+  assert.equal(cache.meshesNear(-40, 7500).length, 9);
+  workers.finishAll(); // Late results change nothing
+  assert.equal(cache.meshesNear(-40, 7500).length, 9);
+});
+
+test('a chunk that fails while preparing is not tried for ever', () => {
+  const workers = fakeWorkers();
+  const cache = new CollisionCache(workers.create, 1);
+  const { error } = console;
+  console.error = () => {};
+  cache.prepare([{ x: at(3), z: at(3) }]);
+  let tries = 0;
+  while (workers.jobs.length && tries < 50) { tries++; workers.jobs.shift().w.onerror({ message: 'boom' }); }
+  console.error = error;
+  assert.equal(tries, 9);
+});

@@ -298,6 +298,10 @@ export function buildVolumetricWorld(scene, renderer) {
       }
       return list;
     },
+    // Places the player may jump to next: { x, z }
+    prepareChunks(places) {
+      collision.prepare(places);
+    },
     ensureChunksAround(x, z) {
       uPlayerPos.value.set(x, 0, z);
       gpuTerrain.update(x, z);
