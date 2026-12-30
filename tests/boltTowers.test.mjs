@@ -6,13 +6,13 @@ import { MANA_SITES } from '../src/mana.js';
 
 globalThis.window ??= { addEventListener() {} };
 globalThis.document ??= { pointerLockElement: null };
-const { BOLT_TOWERS, BoltTowerManager } = await import('../src/boltTowers.js');
+const { BOLT_TOWERS, BoltTowerManager, FORK } = await import('../src/boltTowers.js');
 const { LaserTowerManager } = await import('../src/towers.js');
 
 const DT = 1 / 60;
 
 // One tower over a flat plain, and a player 200m away. move(player, time) sets the velocity
-function duel(kind, { move = () => {}, sees = () => true, seconds = 14 } = {}) {
+function duel(kind, { move = () => {}, sees = () => true, seconds = 14, distance = 200 } = {}) {
   const world = {
     registerExtraSolids() {}, getExtraSolidsBetween: () => [], collision: new CollisionCache(() => ({ postMessage() {} })),
   };
@@ -25,7 +25,7 @@ function duel(kind, { move = () => {}, sees = () => true, seconds = 14 } = {}) {
     const free = bolt.dir.y < 0 ? (bolt.pos.y - ground) / -bolt.dir.y : Infinity;
     return free < max ? Math.max(0, free) : Infinity;
   };
-  const position = new THREE.Vector3(340, ground, 4086), velocity = new THREE.Vector3();
+  const position = new THREE.Vector3(140 + distance, ground, 4086), velocity = new THREE.Vector3();
   const player = { position, velocity, getVisibilityPoint: () => position.clone().setY(ground + 1.5) };
   const result = { fired: 0, hits: 0, manager, tower, player };
   for (; time < seconds; time += DT) {
@@ -39,8 +39,8 @@ function duel(kind, { move = () => {}, sees = () => true, seconds = 14 } = {}) {
 
 const nearestShard = ({ list }, position) => Math.min(Infinity, ...list.filter((b) => b.homing).map((b) => b.pos.distanceTo(position)));
 
-test('both kinds of tower hit someone who stands still', () => {
-  for (const kind of ['hydra', 'spire']) {
+test('every kind of tower hits someone who stands still', () => {
+  for (const kind of ['hydra', 'spire', 'fork']) {
     const { fired, hits } = duel(kind);
     assert.ok(fired > 0 && hits === 1, `${kind}: ${fired} shots, ${hits} hits`);
   }
@@ -98,6 +98,69 @@ test('a shard that loses sight of the player flies on straight', () => {
   assert.ok(manager.bolts.list.every((bolt) => !bolt.homing));
 });
 
+test('the beam of a fork never catches someone who keeps walking, whichever way they go', () => {
+  for (const distance of [200, 400]) for (let k = 0; k < 8; k++) { // From far off the beam comes in low, all along the way to the tower
+    const angle = (k / 8) * Math.PI * 2;
+    const { fired, hits } = duel('fork', { distance, move: ({ velocity }) => velocity.set(Math.cos(angle) * 8, 0, Math.sin(angle) * 8), seconds: 18 });
+    assert.ok(fired >= 1 || distance > 200);
+    assert.equal(hits, 0, `walking at ${k * 45} degrees, ${distance}m away`);
+  }
+});
+
+test('the beam of a fork follows without end, and stops for whoever gets out of its sight', () => {
+  const circle = ({ velocity }, t) => velocity.set(Math.cos(t * 0.1) * 8, 0, Math.sin(t * 0.1) * 8);
+  const long = duel('fork', { move: circle, seconds: 45 });
+  assert.deepEqual([long.fired, long.hits, long.tower.state], [1, 0, 'FIRING']);
+  const hidden = duel('fork', { move: circle, seconds: FORK.charge + 4, sees: (t) => t < FORK.charge + 1 });
+  assert.equal(hidden.hits, 0);
+  assert.notEqual(hidden.tower.state, 'FIRING');
+  assert.equal(hidden.tower.sweep.mesh.visible, false);
+});
+
+test('the beam of a fork leaves a line on the ground, which goes away', () => {
+  const seconds = FORK.charge + 8;
+  const { manager, tower } = duel('fork', { move: ({ velocity }) => velocity.set(0, 0, 8), seconds });
+  const pieces = manager.scorch.pieces(seconds);
+  assert.ok(manager.scorch.smoke.mesh.visible, 'smokes');
+  assert.ok(pieces.length > 10, `${pieces.length} pieces`);
+  for (let i = 1; i < pieces.length; i++) assert.ok(Math.hypot(pieces[i].a.x - pieces[i - 1].b.x, pieces[i].a.z - pieces[i - 1].b.z) < 0.01, 'in one line');
+  for (const { a } of pieces) assert.ok(Math.abs(a.y - tower.y) < 0.01, 'on the ground');
+  for (const { b, sideB } of pieces) assert.ok(sideB.length() > 1 && Math.abs(sideB.y) < 0.01 && Math.abs(sideB.x) > Math.abs(sideB.z), `flat, across the way it went, at ${b.z}`);
+  assert.ok(manager.scorch.mesh.visible);
+  manager.scorch.update(0, seconds + 11);
+  assert.equal(manager.scorch.mesh.visible, false);
+  manager.scorch.update(0, seconds);
+  manager.reset();
+  assert.equal(manager.scorch.pieces(seconds).length, 0);
+});
+
+test('rock in the way of the beam of a fork protects the player behind it', () => {
+  const { hits, tower } = duel('fork', { seconds: FORK.charge + 6, move: (_, t, { bolts }) => { bolts._freeAlong = () => 100; } });
+  assert.equal(hits, 0);
+  assert.ok(tower.sweep.end.distanceTo(tower.emitterPos) < 100.1);
+});
+
+// Regression: the beam went through its own ramp when it crept past the foot of the tower
+test('the beam of a fork stops at its own ramp and deck, and leaves the ball freely', () => {
+  let solids = [];
+  const world = {
+    registerExtraSolids: (meshes) => { solids = meshes; }, getExtraSolidsBetween: () => solids, collision: new CollisionCache(() => ({ postMessage() {} })),
+  };
+  const [tower] = new BoltTowerManager(new THREE.Scene(), world, [{ id: 'q', kind: 'fork', x: 140, z: 4086 }]).towers;
+  const from = tower.emitterPos;
+  const free = (x, y, z) => {
+    const dir = new THREE.Vector3(tower.x + x, tower.y + y, tower.z + z).sub(from);
+    const distance = dir.length();
+    return tower.free(from, dir.normalize(), distance + 2) / distance;
+  };
+  assert.ok(free(5, 18, 5) < 1.05, 'the deck');
+  assert.ok(free(12, 0, 0) < 0.9, 'the ground behind the ramp');
+  for (let a = 0; a < 24; a++) { // Someone it can aim at is always further out than its own walls reach
+    const angle = (a / 24) * Math.PI * 2;
+    assert.ok(free(Math.cos(angle) * 60, 10, Math.sin(angle) * 60) > 0.5, `cut off at ${a * 15} degrees`);
+  }
+});
+
 test('disabling a tower stops it and its shards, and is saved', () => {
   const { manager, tower, player } = duel('spire', { seconds: 3 });
   assert.ok(manager.bolts.list.some((bolt) => bolt.homing));
@@ -117,7 +180,7 @@ test('disabling a tower stops it and its shards, and is saved', () => {
 
 // Regression: a hydra shot people on its own ramp, so it could hardly be disabled
 test('a tower does not shoot at someone on its ramp, and is disabled from anywhere on the deck', () => {
-  for (const kind of ['hydra', 'spire']) {
+  for (const kind of ['hydra', 'spire', 'fork']) {
     const { fired, manager, tower, player } = duel(kind, { move: ({ position }, t) => { if (t < 0.5) position.x = 140 - 36; } });
     assert.equal(fired, 0, kind);
     for (const [x, z] of [[7, 7], [-7, 7], [7, -7], [0, 7]]) {

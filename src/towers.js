@@ -87,7 +87,7 @@ const TOWER_LAYOUT = [
 const BEAM_HALF_STEPS = 24;
 const BEAM_GLOW = 4; // Width of the glow, in beam widths
 
-function createBeamGeometry() {
+export function createBeamGeometry() {
   const position = [], index = [];
   for (let i = -BEAM_HALF_STEPS; i <= BEAM_HALF_STEPS; i++) {
     const t = i / BEAM_HALF_STEPS;
@@ -104,7 +104,7 @@ function createBeamGeometry() {
 }
 
 // Works in view space, with the camera at 0: world coordinates in the thousands make a beam that passes close by wobble
-function createBeamMaterial() {
+export function createBeamMaterial() {
   const beam = {
     from: uniform(new THREE.Vector3()), to: uniform(new THREE.Vector3()),
     radius: uniform(0.05), color: uniform(new THREE.Color()), opacity: uniform(0),
