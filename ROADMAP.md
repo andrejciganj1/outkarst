@@ -69,7 +69,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 
 - Settings: mouse sensitivity, invert Y, volume, field of view. None exist today.
 - **Idea, not decided:** the ground visibly melts where the Arbiter looks when it gets angry, with an angry roar. For show only: really carving the rock would have to stay in step with collision and saves.
-- Cave light reaches only the terrain: mana does not light the rock around it, and the picks and the hook do not get darker in caves. Crystals also look paler than the light they give.
+- Cave light reaches the terrain and what the player holds (`src/toolLight.js`), nothing else: mana does not light the rock around it. The flashlight turns tools in its beam almost white. Crystals also look paler than the light they give.
 - Goals between the start and the Sanctum: the world currently has towers and buffs but few reasons to explore.
 - Gamepad support.
 

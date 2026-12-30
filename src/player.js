@@ -11,6 +11,7 @@ import { Climber } from './climbing.js';
 import { flightTime, Hook } from './hook.js';
 import { HookSlip } from './hookSlip.js';
 import { ClimbingPicks } from './picks.js';
+import { ToolLight } from './toolLight.js';
 import { softGround } from './terrainMath.js';
 
 const STAND_EYE_HEIGHT = 1.35;
@@ -63,10 +64,11 @@ export class Player {
     this.grappleSoft = false; // Something in range, but too soft to hold
     this.grappleCooldown = 0;
     this.grappleAnchor = new THREE.Vector3();
-    this.hookSlip = new HookSlip(scene);
+    this.toolLight = new ToolLight(world.crystals);
+    this.hookSlip = new HookSlip(scene, this.toolLight);
     this._grappleScanTick = 0;
 
-    this.hook = new Hook(scene);
+    this.hook = new Hook(scene, this.toolLight);
 
     this.position = new THREE.Vector3();
     this.velocity = new THREE.Vector3();
@@ -108,7 +110,7 @@ export class Player {
     };
 
     this.climber = new Climber(this);
-    this.picks = new ClimbingPicks(scene);
+    this.picks = new ClimbingPicks(scene, this.toolLight);
     this.airStreaks = new AirStreaks(scene);
     this.airRush = 0; // 0..1: wind in the ears, from falling or from the hook's pull
     this.fallRush = 0; // 0..1: from falling alone, for the view
@@ -509,6 +511,7 @@ export class Player {
         this.hook.release();
       }
     }
+    this.toolLight.update(dt, this.camera.position, this.flashlightOn);
     this.hook.update(dt, this.camera, this.hookSlip.point);
   }
 

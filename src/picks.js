@@ -17,6 +17,7 @@ const CHIPS_PER_HIT = 14;
 const ROCK = new THREE.Color(0x5d6b7d);
 const SPARK = new THREE.Color(0xffc37a);
 
+const _rock = new THREE.Color();
 const UP = new THREE.Vector3(0, 1, 0);
 
 // The tip is at the origin and points along -z, into the rock; the shaft hangs down along -y
@@ -27,6 +28,7 @@ function buildPick(parts) {
     mesh.position.set(x, y, z);
     mesh.rotation.x = tilt;
     mesh.frustumCulled = false;
+    mesh.receiveShadow = true;
     pick.add(mesh);
   }
   pick.scale.setScalar(SIZE);
@@ -36,12 +38,11 @@ function buildPick(parts) {
 
 // A pair of climbing picks. Each is planted at a real point on the rock and stays there while the player climbs past.
 export class ClimbingPicks {
-  constructor(scene) {
-    // A little light of their own, or they vanish against unlit walls
-    const steel = new THREE.MeshStandardMaterial({
-      color: 0xa9b6c4, metalness: 0.35, roughness: 0.4, emissive: 0x2a3a4a, flatShading: true,
-    });
-    const grip = new THREE.MeshStandardMaterial({ color: 0x3a3036, roughness: 0.9, emissive: 0x120e12 });
+  constructor(scene, light) {
+    this.light = light;
+    // A little light of their own (emissive), or they vanish against unlit walls
+    const steel = light.material({ color: 0xa9b6c4, metalness: 0.35, roughness: 0.4, emissive: 0x2a3a4a });
+    const grip = light.material({ color: 0x3a3036, roughness: 0.9, emissive: 0x120e12, flatShading: false });
     const band = new THREE.MeshBasicMaterial({ color: 0x7ce8ff });
     const parts = [
       [new THREE.ConeGeometry(0.022, 0.2, 4), steel, 0, 0, 0.1, -Math.PI / 2],
@@ -197,6 +198,7 @@ export class ClimbingPicks {
 
   // Rock chips and a few sparks
   _burst(hand) {
+    const rock = _rock.copy(ROCK).multiply(this.light.level);
     for (let i = 0; i < CHIPS_PER_HIT; i++) {
       const chip = this.chips[this._nextChip];
       const spark = i < 4;
@@ -206,7 +208,7 @@ export class ClimbingPicks {
       chip.position.copy(hand.to).addScaledVector(hand.normal, BITE + 0.02);
       chip.velocity.randomDirection().multiplyScalar(spark ? 2.2 : 1.1).addScaledVector(hand.normal, 0.9);
       chip.velocity.y += 0.5;
-      this.chipMesh.setColorAt(this._nextChip, spark ? SPARK : ROCK);
+      this.chipMesh.setColorAt(this._nextChip, spark ? SPARK : rock);
       this._nextChip = (this._nextChip + 1) % this.chips.length;
     }
     this.chipMesh.instanceColor.needsUpdate = true;

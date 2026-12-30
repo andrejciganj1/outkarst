@@ -6,6 +6,7 @@ import { CAVES, cavernAt, sampleColumnContext, sampleWorldDensityWithColumn, tal
 // daylight, is worked out on the GPU whenever terrain is built (caveLight in gpuTerrain.js) and drawn by the terrain material.
 
 export const CRYSTAL_REACH = 90; // Metres
+export const CRYSTAL_POWER = 3; // How strongly it lights what it reaches
 const CELL = 100, SPAN = 22, SLOTS = 8; // The table the GPU looks them up in, around one ring (just under the 64 KB a uniform may have)
 export const CRYSTAL_TABLE = { CELL, SPAN, SLOTS, SIZE: 4 + SPAN * SPAN * SLOTS * 4 };
 
