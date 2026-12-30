@@ -11,6 +11,7 @@ import { createSky } from './sky.js';
 import { AbilityCard } from './abilityCard.js';
 import { softGround } from './terrainMath.js';
 import { ResolutionControl, resolutionSteps } from './quality.js';
+import { createSoftGlow } from './softGlow.js';
 
 // =========================================================
 // WEBGPU RENDERER & SCENE SETUP
@@ -55,6 +56,10 @@ const ambientLight = new THREE.AmbientLight(0x3a496b, 0.25);
 scene.add(ambientLight);
 
 const sky = createSky(scene);
+
+// ?glow=0 turns the soft glow off, to compare looks and frame times
+const softGlow = new URLSearchParams(window.location.search).get('glow') === '0' ? null : createSoftGlow(renderer, scene, camera);
+const draw = () => (softGlow ? softGlow.render() : renderer.render(scene, camera));
 
 // =========================================================
 // GAME ENTITIES (initialized asynchronously with loading bar)
@@ -504,7 +509,7 @@ window.addEventListener('mouseup', (e) => {
 
 function captureDebugScreenshot() {
   // Render fresh frame immediately so WebGL drawing buffer is populated
-  renderer.render(scene, camera);
+  draw();
 
   const src = renderer.domElement;
   const out = document.createElement('canvas');
@@ -849,7 +854,7 @@ function animate(frameTime = performance.now()) {
 
   sky.update(elapsed, camera.position);
 
-  renderer.render(scene, camera);
+  draw();
 
   if (DEBUG_HANDLE) {
     perf.cpuMs.push(performance.now() - frameStart);
@@ -964,7 +969,7 @@ async function bootGame() {
   if (DEBUG_HANDLE) {
     const { installDebugHandle } = await import('./debug.js');
     installDebugHandle({
-      world, watcher, laserTowers, boltTowers, player, mana, minimap, renderer, scene, camera, perf,
+      world, watcher, laserTowers, boltTowers, player, mana, minimap, renderer, scene, camera, perf, softGlow,
       get gameState() { return gameState; },
     });
   }
