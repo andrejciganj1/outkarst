@@ -18,7 +18,7 @@ export const HYDRA = { range: 600, charge: 1.1, shots: 6, interval: 0.36, cooldo
 export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 5, speed: 46, turnRate: 0.8, bendRate: 1.7, coast: 0.25, life: 17 };
 // speed: metres per second over the ground (walking is 8); start: metres beside the player.
 // hide: seconds out of its sight that end the beam; it has no other end
-export const FORK = { range: 420, charge: 3.2, hide: 1, cooldown: 1.5, speed: 6.8, turnRate: 0.8, start: 20, reach: 900 };
+export const FORK = { range: 420, charge: 3.2, hide: 1, cooldown: 1.5, speed: 6.8, turnRate: 0.8, start: 24, reach: 900 };
 const RULES = { hydra: HYDRA, spire: SPIRE, fork: FORK };
 const NAMES = { hydra: 'BLASTER TOWER', spire: 'MISSILE TOWER', fork: 'BEAM TOWER' };
 const FORGET_TIME = 0.5; // Out of sight this long, and a tower stops charging

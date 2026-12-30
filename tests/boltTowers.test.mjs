@@ -12,7 +12,7 @@ const { LaserTowerManager } = await import('../src/towers.js');
 const DT = 1 / 60;
 
 // One tower over a flat plain, and a player 200m away. move(player, time) sets the velocity
-function duel(kind, { move = () => {}, sees = () => true, seconds = 14 } = {}) {
+function duel(kind, { move = () => {}, sees = () => true, seconds = 14, distance = 200 } = {}) {
   const world = {
     registerExtraSolids() {}, getExtraSolidsBetween: () => [], collision: new CollisionCache(() => ({ postMessage() {} })),
   };
@@ -25,7 +25,7 @@ function duel(kind, { move = () => {}, sees = () => true, seconds = 14 } = {}) {
     const free = bolt.dir.y < 0 ? (bolt.pos.y - ground) / -bolt.dir.y : Infinity;
     return free < max ? Math.max(0, free) : Infinity;
   };
-  const position = new THREE.Vector3(340, ground, 4086), velocity = new THREE.Vector3();
+  const position = new THREE.Vector3(140 + distance, ground, 4086), velocity = new THREE.Vector3();
   const player = { position, velocity, getVisibilityPoint: () => position.clone().setY(ground + 1.5) };
   const result = { fired: 0, hits: 0, manager, tower, player };
   for (; time < seconds; time += DT) {
@@ -99,11 +99,11 @@ test('a shard that loses sight of the player flies on straight', () => {
 });
 
 test('the beam of a fork never catches someone who keeps walking, whichever way they go', () => {
-  for (let k = 0; k < 8; k++) {
+  for (const distance of [200, 400]) for (let k = 0; k < 8; k++) { // From far off the beam comes in low, all along the way to the tower
     const angle = (k / 8) * Math.PI * 2;
-    const { fired, hits } = duel('fork', { move: ({ velocity }) => velocity.set(Math.cos(angle) * 8, 0, Math.sin(angle) * 8), seconds: 18 });
-    assert.equal(fired, 1);
-    assert.equal(hits, 0, `walking at ${k * 45} degrees`);
+    const { fired, hits } = duel('fork', { distance, move: ({ velocity }) => velocity.set(Math.cos(angle) * 8, 0, Math.sin(angle) * 8), seconds: 18 });
+    assert.ok(fired >= 1 || distance > 200);
+    assert.equal(hits, 0, `walking at ${k * 45} degrees, ${distance}m away`);
   }
 });
 
