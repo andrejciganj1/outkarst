@@ -5,7 +5,7 @@ import { createGlowTexture } from './glow.js';
 const SHOT_SPEED = 520; // Metres per second. Only for show: the pull starts at once
 const REEL_TIME = 0.2;
 const STOW_TIME = 0.25; // The launcher drops out of view after the rope is in
-const HAND = new THREE.Vector3(0.36, -0.3, -0.72); // Launcher, seen from the camera
+const HAND = new THREE.Vector3(0.33, -0.205, -0.74); // Launcher, seen from the camera: high enough to show the hand
 const LAUNCHER_SIZE = 0.62;
 const MUZZLE = 0.12;
 const SEGMENTS = 40, SIDES = 6;
