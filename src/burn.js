@@ -42,12 +42,12 @@ export function burnAt(position) {
 }
 export const burnColor = (glow) => vec3(2.6, 0.62, 0.10).mul(glow);
 
-// A pool of round billboards, moved on the CPU
-class Particles {
-  constructor(scene, count, blending) {
+// A pool of round billboards, moved on the CPU. fade: metres from the camera at which they start to show, and show in full
+export class Particles {
+  constructor(scene, count, blending, fade = [6, 60]) {
     this.count = count;
     this.next = 0;
-    this.items = Array.from({ length: count }, () => ({ life: 0, age: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 1, grow: 0, r: 1, g: 1, b: 1, alpha: 1 }));
+    this.items = Array.from({ length: count }, () => ({ life: 0, age: 1, x: 0, y: 0, z: 0, vx: 0, vy: 0, vz: 0, size: 1, grow: 0, r: 1, g: 1, b: 1, alpha: 1, cool: 1 }));
     const geometry = new THREE.InstancedBufferGeometry();
     const quad = new THREE.PlaneGeometry(1, 1);
     geometry.setIndex(quad.index);
@@ -65,7 +65,7 @@ class Particles {
     const tint = varying(attribute('tint', 'vec4'));
     const r = uv().sub(0.5).length().mul(2);
     material.colorNode = tint.xyz;
-    material.opacityNode = float(1).sub(smoothstep(0.1, 1, r)).mul(tint.w).mul(smoothstep(6, 60, varying(view.z.negate())));
+    material.opacityNode = float(1).sub(smoothstep(0.1, 1, r)).mul(tint.w).mul(smoothstep(fade[0], fade[1], varying(view.z.negate())));
     this.mesh = new THREE.Mesh(geometry, material);
     this.mesh.frustumCulled = false;
     this.mesh.visible = false;
@@ -88,19 +88,21 @@ class Particles {
       p.y += p.vy * dt;
       p.z += (p.vz + Math.cos(p.age * 1.9 + i * 2) * p.vy * 0.25) * dt;
       this.place.setXYZW(i, p.x, p.y, p.z, p.size + p.grow * p.age);
-      this.color.setXYZW(i, p.r, p.g, p.b, p.alpha * Math.min(1, t * 6) * (1 - t));
+      const light = 1 + (p.cool - 1) * Math.min(1, t * 1.6); // cool: what is left of its colour in the end
+      this.color.setXYZW(i, p.r * light, p.g * light, p.b * light, p.alpha * Math.min(1, t * 6) * (1 - t));
     });
     this.mesh.visible = alive;
     this.place.needsUpdate = this.color.needsUpdate = alive;
   }
 }
 
-const SHOW_RANGE = 2600; // Embers and smoke are too small to see from further away
+const SHOW_RANGE = 2600; // Embers are too small to see from further away
+const SMOKE_RANGE = 6000;
 
 export class BurningGround {
   constructor(scene) {
     this.embers = new Particles(scene, 150, THREE.AdditiveBlending);
-    this.smoke = new Particles(scene, 36, THREE.NormalBlending);
+    this.smoke = new Particles(scene, 140, THREE.NormalBlending);
     this.current = 0;
     this.owed = 0;
     this.owedSmoke = 0;
@@ -125,9 +127,10 @@ export class BurningGround {
     }
     this.last.copy(spot);
 
-    if (dt > 0 && Math.hypot(spot.x - playerPos.x, spot.z - playerPos.z) < SHOW_RANGE) {
-      this.owed = Math.min(6, this.owed + dt * 42 * power);
-      this.owedSmoke = Math.min(2, this.owedSmoke + dt * 6);
+    const away = Math.hypot(spot.x - playerPos.x, spot.z - playerPos.z);
+    if (dt > 0 && away < SMOKE_RANGE) {
+      if (away < SHOW_RANGE) this.owed = Math.min(6, this.owed + dt * 42 * power);
+      this.owedSmoke = Math.min(2, this.owedSmoke + dt * 18);
       const around = (reach) => {
         const angle = Math.random() * Math.PI * 2, d = Math.sqrt(Math.random()) * radius * reach;
         const x = spot.x + Math.cos(angle) * d, z = spot.z + Math.sin(angle) * d;
@@ -141,9 +144,12 @@ export class BurningGround {
         });
       }
       for (; this.owedSmoke >= 1; this.owedSmoke--) {
+        const at = around(0.25); // The beam crosses hundreds of metres a second, so few large puffs have to make one trail...
+        at.y = Math.max(at.y, spot.y - 12); // ...level with what burns, not down in the canyon beside it
         this.smoke.spawn({
-          ...around(0.5), life: 4 + Math.random() * 2.5, vx: 5 + Math.random() * 4, vy: 9 + Math.random() * 8, vz: (Math.random() - 0.5) * 5,
-          size: 26, grow: 15, r: 0.055, g: 0.035, b: 0.032, alpha: 0.75,
+          // Lit by his fire below, dark above, so that it shows against rock as well as the sky
+          ...at, life: 6 + Math.random() * 3, vx: 6 + Math.random() * 5, vy: 24 + Math.random() * 22, vz: (Math.random() - 0.5) * 6,
+          size: 55, grow: 24, r: 0.55, g: 0.25, b: 0.12, alpha: 0.95, cool: 0.07,
         });
       }
     }

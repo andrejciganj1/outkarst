@@ -11,6 +11,7 @@ import { createSky } from './sky.js';
 import { AbilityCard } from './abilityCard.js';
 import { softGround } from './terrainMath.js';
 import { ResolutionControl, resolutionSteps } from './quality.js';
+import { saveToFolder } from './saveToFolder.js';
 import { createSoftGlow } from './softGlow.js';
 
 // =========================================================
@@ -570,19 +571,6 @@ async function captureDebugScreenshot() {
   showSaveToast(`SCREENSHOT DOWNLOADED (${spot})`);
 }
 
-// Only the local server can do this (tools/screenshots.mjs); the public site downloads the picture
-async function saveToFolder(image, place) {
-  if (!['localhost', '127.0.0.1'].includes(window.location.hostname)) return false;
-  try {
-    const reply = await fetch('/__screenshot', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ image, place }),
-    });
-    return reply.ok && Boolean((await reply.json()).file);
-  } catch {
-    return false;
-  }
-}
-
 // Hotkeys: Q (quick save), M (toggle minimap), E (disable tower), P (debug screenshot)
 window.addEventListener('keyup', (e) => { if (e.code === 'KeyB') returnKey = false; });
 window.addEventListener('blur', () => { returnKey = false; });
@@ -793,9 +781,9 @@ function animate(frameTime = performance.now()) {
       onCharge: (kind) => audio.playBoltCharge(kind),
       onFire: (kind, distance) => audio.playBoltFire(kind, distance),
       onPass: (distance) => audio.playBoltPass(distance),
-      onImpact: (distance) => audio.playBoltImpact(distance),
+      onImpact: (distance, explodes) => audio.playBoltImpact(distance, explodes),
       onHoming: (distance) => audio.playHomingBeep(distance),
-      onHit: () => triggerCaught('SHOT DOWN BY A SENTINEL TOWER'),
+      onHit: (kind) => triggerCaught(kind === 'fork' ? 'BURNED BY A SENTINEL BEAM' : 'SHOT DOWN BY A SENTINEL TOWER'),
     });
 
     if (watcher.isExposed) openCardOnce('arbiter');
@@ -828,7 +816,7 @@ function animate(frameTime = performance.now()) {
         showSaveToast('SPEED SURGE ACTIVATED (14s)');
       }
     }
-    audio.update(dt, watcher, true, player.airRush);
+    audio.update(dt, watcher, true, player.airRush, boltTowers.sweepNearness);
     updateHUD();
 
     // Throttle 2D minimap redraws to ~20fps (imperceptible visually, big CPU savings!)
