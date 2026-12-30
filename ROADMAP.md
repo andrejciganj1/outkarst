@@ -53,7 +53,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 
 - **Line of sight far from the player ignores pruning.** Within about 110m, `rockBetween` (`src/collision.js`) asks the collision mesh, so what is drawn is what hides you. Further away the Arbiter and towers still test raw density, which contains thin sheets and floating rock removed from the mesh (wrong at about 1 place in 100, was 5).
 - **`Ctrl` is a crouch key**, and `Ctrl+W` closes the tab on Windows/Linux. Drop it in favour of `C`, or use the Keyboard Lock API in fullscreen. (Changes controls, so it needs a decision.)
-- **Collision build blocks the main thread** for about 1.4s on start, restart and load (`CollisionCache.loadNow`). Restart already happens behind an overlay; moving it to the workers with a short loading state would remove the freeze.
+- **Collision build blocks the main thread** at the start, and on a restart or load clicked within about 2s of the menu opening. After that the ground is ready (`CollisionCache.prepare`). The rings are still rebuilt all at once on a jump; what that costs was not measured on a real GPU.
 
 ## Performance
 

@@ -265,6 +265,7 @@ function saveProgress(label = 'PROGRESS SAVED', quiet = false) {
     localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
     lastAutoSavePos.copy(player.position);
     refreshSaveButtons();
+    if (gameState === 'PAUSED') prepareJumps();
     if (!quiet) showSaveToast(`${label} — ${formatDistance(distLeft)}`);
   } catch {
     showSaveToast('SAVE FAILED');
@@ -298,6 +299,15 @@ function showOnlyOverlay(target) {
   overlayCaught.classList.toggle('hidden', target !== overlayCaught);
   overlayVictory.classList.toggle('hidden', target !== overlayVictory);
   hud.classList.toggle('hidden', target !== null);
+  if (target && target !== overlayLoading) prepareJumps();
+}
+
+// The screens that offer a restart or a load get both places ready, so that neither freezes the game
+function prepareJumps() {
+  const places = [SPAWN_POS];
+  const save = readSaveData();
+  if (save && Number.isFinite(save.player.x) && Number.isFinite(save.player.z)) places.push(save.player);
+  world.prepareChunks(places);
 }
 
 function startOrResumeGame(isFreshReset = false) {
@@ -551,7 +561,10 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyP' && !e.repeat && player) {
     captureDebugScreenshot();
   }
-  if (e.code === 'KeyB' && !e.repeat && gameState === 'PLAYING') returnKey = true;
+  if (e.code === 'KeyB' && !e.repeat && gameState === 'PLAYING') {
+    returnKey = true;
+    if (!player.canHook) world.prepareChunks([mana.last ?? SPAWN_POS]); // Ready by the time the key was held long enough
+  }
   if (e.code === 'KeyE' && !e.repeat) {
     if (gameState === 'CARD') dismissCard();
     else tryDisableTower();

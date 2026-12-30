@@ -184,6 +184,7 @@ export class CollisionCache {
     this.chunks = new Map(); // "cx,cz" -> { cx, cz, mesh } (mesh is null for an empty chunk)
     this.inFlight = new Set(); // keys a worker is building right now
     this.pending = []; // wanted chunks not yet handed to a worker; replaced whenever the player changes chunk
+    this.ahead = new Map(); // key -> chunk, or null until built: around places the player may jump to (prepare)
     this.cx = NaN;
     this.cz = NaN;
     this.idle = [];
@@ -199,6 +200,7 @@ export class CollisionCache {
     worker.onerror = (e) => {
       // The chunk stays missing until the player next changes chunk, which requests it again
       console.error(`[CollisionCache] chunk ${worker.jobKey} failed: ${e.message}`);
+      if (this.ahead.get(worker.jobKey) === null) this.ahead.delete(worker.jobKey); // loadNow builds it if it is needed
       this.inFlight.delete(worker.jobKey);
       this._release(worker);
     };
@@ -211,8 +213,9 @@ export class CollisionCache {
   }
 
   _pump() {
-    while (this.idle.length > 0 && this.pending.length > 0) {
-      const job = this.pending.shift();
+    while (this.idle.length > 0) {
+      const job = this.pending.shift() ?? this._nextAhead(); // What the player needs now comes first
+      if (!job) return;
       const worker = this.idle.pop();
       worker.jobKey = `${job.cx},${job.cz}`;
       this.inFlight.add(worker.jobKey);
@@ -226,8 +229,42 @@ export class CollisionCache {
 
   _store({ cx, cz, positions }) {
     const key = `${cx},${cz}`;
-    if (!this._inRange(cx, cz) || this.chunks.has(key)) return;
-    this.chunks.set(key, { cx, cz, mesh: positions ? new ChunkCollider(cx, cz, positions) : null });
+    const here = this._inRange(cx, cz) && !this.chunks.has(key), later = this.ahead.get(key) === null;
+    if (!here && !later) return;
+    const chunk = { cx, cz, mesh: positions ? new ChunkCollider(cx, cz, positions) : null };
+    if (here) this.chunks.set(key, chunk);
+    if (later) this.ahead.set(key, chunk);
+  }
+
+  _nextAhead() {
+    for (const [key, chunk] of this.ahead) {
+      if (chunk || this.inFlight.has(key)) continue;
+      const [cx, cz] = key.split(',').map(Number);
+      return { cx, cz };
+    }
+    return null;
+  }
+
+  // Builds the chunks around places the player may jump to (restart, load) in the workers, so that loadNow finds them
+  // ready. Replaces the places given before. places: { x, z }
+  prepare(places) {
+    const before = this.ahead;
+    this.ahead = new Map();
+    for (const { x, z } of places) {
+      const cx = Math.floor(x / CHUNK_WORLD_SIZE), cz = Math.floor(z / CHUNK_WORLD_SIZE);
+      for (let i = 0; i < 9; i++) {
+        const key = `${cx + (i % 3) - 1},${cz + Math.floor(i / 3) - 1}`;
+        this.ahead.set(key, before.get(key) ?? this.chunks.get(key) ?? null);
+      }
+    }
+    this._pump();
+  }
+
+  _takePrepared() {
+    for (const { cx, cz } of this._missing()) {
+      const chunk = this.ahead.get(`${cx},${cz}`);
+      if (chunk) this.chunks.set(`${cx},${cz}`, chunk);
+    }
   }
 
   _moveTo(x, z) {
@@ -254,14 +291,16 @@ export class CollisionCache {
   update(x, z) {
     if (Math.floor(x / CHUNK_WORLD_SIZE) === this.cx && Math.floor(z / CHUNK_WORLD_SIZE) === this.cz) return;
     this._moveTo(x, z);
+    this._takePrepared();
     this.pending = this._missing().filter((c) => !this.inFlight.has(`${c.cx},${c.cz}`));
     this._pump();
   }
 
-  // Blocks until all 9 chunks exist (spawn, restart, load)
+  // Blocks until all 9 chunks exist (spawn, restart, load); at once if they were prepared
   loadNow(x, z) {
     this._moveTo(x, z);
     this.pending = [];
+    this._takePrepared();
     if (this._missing().length === 0) return;
     for (const chunk of buildCollisionChunks(this.cx - 1, this.cz - 1, 3)) this._store(chunk);
   }
