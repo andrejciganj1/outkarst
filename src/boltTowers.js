@@ -280,7 +280,7 @@ export class BoltTowerManager {
     group.add(top);
     tower.fork = { top, ball, motes, yaw: 0 };
     tower.sweep = new SweepBeam(scene);
-    tower.free = (pos, dir, max) => this.bolts._freeAlong({ pos, dir, owner: tower }, max);
+    tower.free = (pos, dir, max) => this.bolts._freeAlong({ pos, dir }, max); // No owner: its own ramp and deck stop it too
   }
 
   // Rock, or any other tower. skip: metres around the source that never count
