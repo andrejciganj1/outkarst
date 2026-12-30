@@ -1,4 +1,7 @@
 import * as THREE from 'three/webgpu';
+import { GRIP_RADIUS, PICK_HAND } from './hands.js';
+import { group } from './shapes.js';
+import { PICK_GRIP, pickParts } from './tools.js';
 
 const STRIDE = 1.9; // Metres climbed between placements, left and right in turn
 const SWING_TIME = 0.5;
@@ -9,6 +12,7 @@ const STOW_TIME = 0.2;
 const SPREAD = 0.27; // Sideways from the middle of the view
 const AIM_AHEAD = 0.45; // Ahead of the middle of the view, so a pick crosses it as the player climbs
 const REACH = 1.25; // From the eye, along the rock
+const OUT_OF_HAND = 0.6; // Below the eye: the hand has let go of a pick this low (hands.js)
 const BITE = 0.05; // How deep the tip sits in the rock
 
 const SIZE = 1.25;
@@ -20,40 +24,17 @@ const SPARK = new THREE.Color(0xffc37a);
 const _rock = new THREE.Color();
 const UP = new THREE.Vector3(0, 1, 0);
 
-// The tip is at the origin and points along -z, into the rock; the shaft hangs down along -y
-function buildPick(parts) {
-  const pick = new THREE.Group();
-  for (const [geometry, material, x, y, z, tilt] of parts) {
-    const mesh = new THREE.Mesh(geometry, material);
-    mesh.position.set(x, y, z);
-    mesh.rotation.x = tilt;
-    mesh.frustumCulled = false;
-    mesh.receiveShadow = true;
-    pick.add(mesh);
-  }
-  pick.scale.setScalar(SIZE);
-  pick.visible = false;
-  return pick;
-}
-
 // A pair of climbing picks. Each is planted at a real point on the rock and stays there while the player climbs past.
 export class ClimbingPicks {
   constructor(scene, light) {
     this.light = light;
-    // A little light of their own (emissive), or they vanish against unlit walls
-    const steel = light.material({ color: 0xa9b6c4, metalness: 0.35, roughness: 0.4, emissive: 0x2a3a4a });
-    const grip = light.material({ color: 0x3a3036, roughness: 0.9, emissive: 0x120e12, flatShading: false });
-    const band = new THREE.MeshBasicMaterial({ color: 0x7ce8ff });
-    const parts = [
-      [new THREE.ConeGeometry(0.022, 0.2, 4), steel, 0, 0, 0.1, -Math.PI / 2],
-      [new THREE.BoxGeometry(0.036, 0.05, 0.09), steel, 0, 0, 0.235, 0],
-      [new THREE.BoxGeometry(0.07, 0.014, 0.08), steel, 0, 0, 0.31, 0.25],
-      [new THREE.CylinderGeometry(0.013, 0.015, 0.26, 6), steel, 0, -0.14, 0.245, -0.08],
-      [new THREE.CylinderGeometry(0.02, 0.022, 0.2, 6), grip, 0, -0.36, 0.263, -0.08],
-      [new THREE.CylinderGeometry(0.021, 0.021, 0.014, 6), band, 0, -0.255, 0.254, -0.08],
-    ];
+    this.warmUp = 2; // Drawn at size 0 for the first frames, so that the first climb does not wait for shaders
+    const { parts, materials } = pickParts(light, GRIP_RADIUS * PICK_HAND / SIZE);
+    this.grip = PICK_GRIP; // Where a hand holds it
     this.hands = [-1, 1].map((side) => {
-      const mesh = buildPick(parts);
+      const mesh = group(parts, materials);
+      mesh.scale.setScalar(SIZE);
+      mesh.visible = false;
       scene.add(mesh);
       return {
         side, mesh, t: 1,
@@ -100,6 +81,16 @@ export class ClimbingPicks {
 
   update(dt, player, rock, onPick) {
     const { climber } = player;
+    if (this.warmUp > 0) {
+      this.warmUp--;
+      const warm = this.warmUp > 0;
+      for (const { mesh } of this.hands) {
+        mesh.visible = warm;
+        mesh.scale.setScalar(warm ? 1e-6 : SIZE);
+      }
+      this.chipMesh.visible = warm; // Its chips are all of size 0
+      if (warm) return;
+    }
     this._updateChips(dt);
     this._eye.copy(player.position).addScaledVector(UP, player.eyeHeight).add(climber.head);
     if (!climber.active) {
@@ -164,8 +155,8 @@ export class ClimbingPicks {
       this._ray.far = 1.9;
       const hit = this._ray.intersectObjects(rock, false)[0];
       if (!hit) continue;
-      // A pick left far behind is out of view: swing it from the hip, not all the way from there
-      if (!hand.mesh.visible || hand.mesh.position.distanceTo(this._eye) > 1.5) this._hip(hand, player);
+      // A pick left behind is out of view: swing it from the hip, not all the way from there
+      if (!hand.mesh.visible || hand.mesh.position.distanceTo(this._eye) > 1.5 || this._eye.y - hand.mesh.position.y > OUT_OF_HAND) this._hip(hand, player);
       hand.from.copy(hand.mesh.position);
       hand.fromQuat.copy(hand.mesh.quaternion);
       hand.normal.copy(normal);

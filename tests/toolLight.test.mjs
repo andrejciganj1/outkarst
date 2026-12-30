@@ -40,8 +40,8 @@ test('walking in darkens gradually, and a load at once', () => {
 test('chips are never brighter than outside, and the flashlight shows them', () => {
   const c = crystals.find((o) => lookFrom(eye(o.x + 7, o.y + 3, o.z)).day < 0.2);
   const light = new ToolLight([]);
-  light.update(1 / 60, eye(c.x + 7, c.y + 3, c.z), false);
+  light.update(1 / 60, eye(c.x + 7, c.y + 3, c.z), 0);
   assert.ok(light.level.g < 0.4);
-  light.update(1 / 60, eye(c.x + 7, c.y + 3, c.z), true);
+  light.update(1 / 60, eye(c.x + 7, c.y + 3, c.z), 115);
   assert.ok(light.level.g > 0.7 && light.level.g <= 1);
 });

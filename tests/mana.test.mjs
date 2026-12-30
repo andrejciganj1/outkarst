@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { test } from 'node:test';
 import * as THREE from 'three/webgpu';
-import { MANA_FOR_CLIMBING, MANA_FOR_FULL, MANA_FOR_HOOK, MANA_SITES, ManaField, maxStaminaFor, pointerPlace, START_STAMINA } from '../src/mana.js';
+import { MANA_FOR_CLIMBING, MANA_FOR_FULL, MANA_FOR_HOOK, MANA_SITES, ManaField, manaLightFor, maxStaminaFor, pointerPlace, START_STAMINA } from '../src/mana.js';
 import { ChunkCollider } from '../src/collision.js';
 import { buildCollisionChunks, CHUNK_WORLD_SIZE, regionTint } from '../src/terrainMath.js';
 
@@ -33,6 +33,7 @@ test('collecting mana raises the stamina bar up to a full one, and is saved', ()
     assert.equal(mana.count, n);
     assert.equal(player.stamina, player.maxStamina);
     assert.equal(player.maxStamina, maxStaminaFor(n));
+    assert.equal(player.manaLight, manaLightFor(n));
     assert.equal(player.canClimb, n >= MANA_FOR_CLIMBING);
     assert.equal(player.canHook, n >= MANA_FOR_HOOK);
     assert.equal(mana.last.id, site.id);
@@ -64,4 +65,11 @@ test('the pointer sits on what is in view and at the edge otherwise', () => {
   assert.ok(at(-50, 0, -10).x < 0.2);
   for (const p of [at(20, 0, 30), at(-20, 0, 30), at(0, 0, 30)]) assert.ok(p.outside && p.y > 0.75 && p.x >= 0 && p.x <= 1);
   assert.ok(at(20, 0, 30).x > 0.5 && at(-20, 0, 30).x < 0.5);
+});
+
+test('the hands are dark when climbing starts and glow more with every mana up to a full bar', () => {
+  for (let n = 0; n <= MANA_FOR_CLIMBING; n++) assert.equal(manaLightFor(n), 0);
+  for (let n = MANA_FOR_CLIMBING + 1; n <= MANA_FOR_FULL; n++) assert.ok(manaLightFor(n) > manaLightFor(n - 1));
+  assert.equal(manaLightFor(MANA_FOR_FULL), 1);
+  assert.equal(manaLightFor(MANA_SITES.length), 1);
 });

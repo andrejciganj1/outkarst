@@ -39,6 +39,9 @@ export const MANA_SITES = [
 
 export const maxStaminaFor = (count) => START_STAMINA + (1 - START_STAMINA) * Math.min(1, count / MANA_FOR_FULL);
 
+// How much the veins in the player's hands glow, 0..1. They are first seen when climbing starts, and are dark then.
+export const manaLightFor = (count) => Math.min(1, Math.max(0, count - MANA_FOR_CLIMBING) / (MANA_FOR_FULL - MANA_FOR_CLIMBING));
+
 // Glowing orbs that raise the player's stamina bar for good
 export class ManaField {
   constructor(scene, player) {
@@ -91,6 +94,7 @@ export class ManaField {
     this.player.canClimb = this.count >= MANA_FOR_CLIMBING;
     this.player.canHook = this.count >= MANA_FOR_HOOK;
     this.player.maxStamina = maxStaminaFor(this.count);
+    this.player.manaLight = manaLightFor(this.count);
     this.player.stamina = Math.min(this.player.stamina, this.player.maxStamina);
   }
 

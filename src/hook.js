@@ -1,11 +1,13 @@
 import * as THREE from 'three/webgpu';
 import { attribute, cos, float, fract, mix, normalView, sin, smoothstep, uniform, vec3 } from 'three/tsl';
 import { createGlowTexture } from './glow.js';
+import { GRIP_RADIUS, HOOK_HAND } from './hands.js';
+import { claw, HOOK_GRIP, launcher } from './tools.js';
 
 const SHOT_SPEED = 520; // Metres per second. Only for show: the pull starts at once
 const REEL_TIME = 0.2;
 const STOW_TIME = 0.25; // The launcher drops out of view after the rope is in
-const HAND = new THREE.Vector3(0.36, -0.3, -0.72); // Launcher, seen from the camera
+const HAND = new THREE.Vector3(0.33, -0.205, -0.74); // Launcher, seen from the camera: high enough to show the hand
 const LAUNCHER_SIZE = 0.62;
 const MUZZLE = 0.12;
 const SEGMENTS = 40, SIDES = 6;
@@ -34,16 +36,6 @@ function ropeMaterial(uFlash, uLevel) {
   return material;
 }
 
-function part(parent, geometry, material, x, y, z, tilt = 0) {
-  const mesh = new THREE.Mesh(geometry, material);
-  mesh.position.set(x, y, z);
-  mesh.rotation.x = tilt;
-  mesh.frustumCulled = false;
-  mesh.receiveShadow = true;
-  parent.add(mesh);
-  return mesh;
-}
-
 // The grappling hook as the player sees it: a launcher in the hand, a rope and a three-pronged claw.
 // The claw flies out, bites with sparks, shakes the rope, and is reeled back in after letting go.
 export class Hook {
@@ -69,36 +61,14 @@ export class Hook {
     this.uFlash = uniform(0);
     this._buildRope(scene);
 
-    const steel = light.material({ color: 0xa9b6c4, metalness: 0.35, roughness: 0.4, emissive: 0x2a3a4a });
-    const dark = light.material({ color: 0x30343d, roughness: 0.7, metalness: 0.3, emissive: 0x0f1218 });
-    const band = new THREE.MeshBasicMaterial({ color: 0x7ce8ff });
-
-    // Tip at the origin, shaft along +z: it flies along -z
-    this.claw = new THREE.Group();
-    const along = Math.PI / 2;
-    part(this.claw, new THREE.ConeGeometry(0.035, 0.2, 4), steel, 0, 0, 0.06, -along);
-    part(this.claw, new THREE.CylinderGeometry(0.03, 0.022, 0.3, 6), steel, 0, 0, 0.3, along);
-    part(this.claw, new THREE.CylinderGeometry(0.042, 0.042, 0.05, 6), band, 0, 0, 0.24, along);
-    this.prongs = [0, 1, 2].map((i) => {
-      const spoke = new THREE.Group();
-      spoke.rotation.z = (i / 3) * Math.PI * 2;
-      const prong = new THREE.Group();
-      prong.position.set(0, 0.03, 0.2);
-      part(prong, new THREE.BoxGeometry(0.03, 0.2, 0.035), steel, 0, 0.09, 0);
-      part(prong, new THREE.ConeGeometry(0.024, 0.2, 4), steel, 0, 0.185, -0.085, -along);
-      spoke.add(prong);
-      this.claw.add(spoke);
-      return prong;
-    });
+    const claws = claw(light);
+    this.claw = claws.body;
+    this.prongs = claws.prongs;
     scene.add(this.claw);
-
-    this.launcher = new THREE.Group();
-    part(this.launcher, new THREE.BoxGeometry(0.075, 0.085, 0.2), dark, 0, -0.01, 0.08);
-    part(this.launcher, new THREE.CylinderGeometry(0.026, 0.032, 0.2, 8), steel, 0, 0, -0.1, along);
-    part(this.launcher, new THREE.CylinderGeometry(0.036, 0.036, 0.018, 8), band, 0, 0, -0.15, along);
-    this.reel = part(this.launcher, new THREE.CylinderGeometry(0.055, 0.055, 0.05, 8), steel, -0.055, 0.01, 0.09);
-    this.reel.rotation.z = along;
-    part(this.launcher, new THREE.BoxGeometry(0.045, 0.16, 0.055), dark, 0, -0.1, 0.13, 0.3);
+    const { body, reel } = launcher(light, GRIP_RADIUS * HOOK_HAND / LAUNCHER_SIZE);
+    this.launcher = body;
+    this.reel = reel;
+    this.grip = HOOK_GRIP; // Where a hand holds it
     scene.add(this.launcher);
 
     this.flash = new THREE.Sprite(new THREE.SpriteMaterial({
@@ -232,7 +202,7 @@ export class Hook {
     this._dir.subVectors(target, this.launcher.position);
     if (this.state === 'stowed' || this._dir.lengthSq() < 0.5) this._dir.copy(_forward).applyQuaternion(camera.quaternion);
     this._aim(this.launcher, this._dir.normalize());
-    this.reel.rotation.x += this.state === 'stowed' ? 0 : 0.5;
+    this.reel.rotation.z += this.state === 'stowed' ? 0 : 0.5;
     this._hand.copy(this.launcher.position).addScaledVector(this._dir, MUZZLE);
   }
 
