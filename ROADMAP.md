@@ -46,6 +46,7 @@ From the December 2026 review (12 places seen at eye level and from 170m up; 24 
 - Hard landings with a limp, new Speed Surges, smoother terrain colours, tower eyes 10m above the deck (they see slightly further over low cover). The new sounds were never judged by ear.
 - Cards that explain climbing and the hook when mana unlocks them, and the first mana, the Arbiter and laser towers when they first matter, and a message when the hook slips in soft ground.
 - Shadow maps are cached (about 40% less GPU time in the highlands) and the resolution drops when frames are slow. Rings 1 to 4 are drawn in sectors, and those out of view are skipped (`src/sectors.js`; 30% to 65% fewer vertices per frame in three places). Frame times were not measured on a real GPU.
+- For weak graphics cards: hidden rock is no longer shaded, the GPU is timed while loading to choose the first resolution, and there is a lower step without the glow (`src/quality.js`, `src/sectors.js`). No slower on a busy M1 Pro; never tried on a weak or non-Apple GPU.
 - Cloud between the start and the Arbiter (`src/veil.js`). Built on a software GPU only: judge its movement and frame cost on a real one.
 - Sharper picture on high-resolution screens when the GPU has time to spare (`src/quality.js`). Tested with made-up frame times only: watch for a short hitch when it switches.
 - Haze, mist, tower lights and filmic contrast for a sense of scale; railings gone; 36 towers, denser towards the Arbiter; a new Arbiter with a readable gaze, burning ground and sound.
