@@ -6,9 +6,11 @@ Traverse stepped shelves, deep canyons, rock spires, giant arches and dunes bene
 
 ## Play Online
 
-- **Main Game**: https://andrejciganj1.github.io/outkarst/
-- **3D Volumetric Terrain Lab**: https://andrejciganj1.github.io/outkarst/terrain-lab.html
-- **WebGPU Compute Terrain Prototype**: https://andrejciganj1.github.io/outkarst/webgpu-lab.html
+- **Main Game**: https://outkarst.gubitakvremena.com/
+- **3D Volumetric Terrain Lab**: https://outkarst.gubitakvremena.com/terrain-lab.html
+- **WebGPU Compute Terrain Prototype**: https://outkarst.gubitakvremena.com/webgpu-lab.html
+
+Also on GitHub Pages: https://andrejciganj1.github.io/outkarst/
 
 ## Features
 
