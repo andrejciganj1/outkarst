@@ -142,6 +142,7 @@ export class LaserTowerManager {
     this.towers = [];
     this._tmpDir = new THREE.Vector3();
     this._tmpTarget = new THREE.Vector3();
+    this._tmpEnd = new THREE.Vector3();
     this._lead = new THREE.Vector3(); // From the player to where they will be when a shot locked now goes off
     this._from = new THREE.Vector3(); // What the lead counts from: the head, but steady while the player hops
     this._lastHead = new THREE.Vector3(NaN, NaN, NaN);
@@ -346,17 +347,17 @@ export class LaserTowerManager {
 
     if (rockBetween(this.world.collision, emitterPos, targetPos, 14)) return false;
 
-    const solids = this.world.getExtraSolidsBetween(emitterPos, targetPos);
-    if (solids.length > 0 && dist > 18) {
-      const toEmitter = this._tmpTarget.copy(dir).negate();
-      this._losRaycaster.set(targetPos, toEmitter);
-      this._losRaycaster.near = 0.25;
-      this._losRaycaster.far = dist - 15;
-      if (this._losRaycaster.intersectObjects(solids, false).length > 0) {
-        return false;
-      }
-    }
-    return true;
+    // Its own ramp and deck count too
+    return this._solidAlong(emitterPos, dir, dist - 0.25) === Infinity;
+  }
+
+  // Metres to the first tower or pylon, its own included, or Infinity
+  _solidAlong(from, dir, max) {
+    const solids = this.world.getExtraSolidsBetween(from, this._tmpEnd.copy(from).addScaledVector(dir, max));
+    if (solids.length === 0) return Infinity;
+    this._losRaycaster.set(from, dir);
+    this._losRaycaster.far = max;
+    return this._losRaycaster.intersectObjects(solids, false)[0]?.distance ?? Infinity;
   }
 
   _clipBeamEnd(emitterPos, targetPos, outEnd, extendToTerrain = false) {
@@ -369,7 +370,8 @@ export class LaserTowerManager {
     dir.divideScalar(dist);
     const maxMarch = extendToTerrain ? TOWER_RANGE + 350 : dist;
     const hitDist = rockAlong(this.world.collision, emitterPos, dir, 14, maxMarch);
-    const finalDist = hitDist > 0 ? hitDist : maxMarch;
+    const rockDist = hitDist > 0 ? hitDist : maxMarch;
+    const finalDist = Math.min(rockDist, this._solidAlong(emitterPos, dir, rockDist));
     outEnd.copy(emitterPos).addScaledVector(dir, finalDist);
   }
 
