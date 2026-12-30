@@ -10,10 +10,11 @@ const PICK_ELBOW = new THREE.Vector3(0.34, -0.6, 0.1); // From the eye, for the 
 const PICK_SHOULDER = new THREE.Vector3(0.36, -0.2, 0.16); // Instead of the elbow when looking down: out of view, so that no arm is seen to end
 const HOOK_ELBOW = new THREE.Vector3(0.52, -0.56, -0.12);
 const FILL = 1.5; // How fast new mana lights them up
+const HOOK_SHOULDER = new THREE.Vector3(0.66, -0.3, 0);
 const MAX_BEND = 0.95; // Radians at the wrist. A pick left behind that would take more, or is out of reach, is let go of
 const ARM = 1.3; // Metres from the shoulder to the handle
 const LET_GO = 9; // How fast a hand leaves the pick or comes back to it
-const AWAY = new THREE.Vector3(0.55, -0.2, 0.4); // Where it goes then, out of view
+const AWAY = new THREE.Vector3(0.7, -0.45, 0.35); // Where it goes then, out of view
 const UP = new THREE.Vector3(0, 1, 0);
 
 const bytes = (text) => Uint8Array.from(atob(text), (c) => c.charCodeAt(0)).buffer;
@@ -165,7 +166,7 @@ class Arm {
   }
 
   // center and up: the handle in the world; elbow: where the arm comes from. Returns the bend that takes at the wrist.
-  update(center, up, elbow) {
+  update(center, up, elbow, shortest = 1) {
     // Turned around the handle until the forearm points at the elbow, and the wrist does the rest
     _handle.copy(up).normalize();
     _z.subVectors(elbow, center);
@@ -176,7 +177,7 @@ class Arm {
     this.root.quaternion.setFromRotationMatrix(_basis.makeBasis(_x, _handle, _z));
     this.root.position.copy(center);
     _wanted.copy(this.wrist).multiply(this.root.scale).applyQuaternion(this.root.quaternion).add(center).subVectors(elbow, _wanted);
-    const far = Math.max(1, _wanted.length() / this.length); // Drawn out to reach the elbow
+    const far = Math.max(shortest, _wanted.length() / this.length); // Drawn out to reach the elbow
     _wanted.normalize().applyQuaternion(_bend.copy(this.root.quaternion).invert());
     const angle = this.toElbow.angleTo(_wanted), { x, y, z } = this.toElbow, k = far - 1;
     _bend.setFromUnitVectors(this.toElbow, _wanted);
@@ -223,7 +224,7 @@ export class Hands {
     if (arm.held > 0.99) return;
     arm.root.visible = arm.held > 0.03;
     this._away.copy(AWAY).setX(AWAY.x * arm.side).applyAxisAngle(UP, yaw).add(camera.position);
-    arm.update(this._center.lerp(this._away, 1 - arm.held), this._up, this._elbow);
+    arm.update(this._center.lerp(this._away, 1 - arm.held), this._up, this._elbow, 0.2); // Folded up on the way, or it would stick out in front of the eye
   }
 
   update(dt, player) {
@@ -234,6 +235,6 @@ export class Hands {
       const { mesh, t } = picks.hands[i];
       this._hold(dt, arm, mesh, picks.grip, this._from, player, t < 1);
     });
-    this._hold(dt, this.hook, hook.launcher, hook.grip, HOOK_ELBOW, player);
+    this._hold(dt, this.hook, hook.launcher, hook.grip, this._from.lerpVectors(HOOK_ELBOW, HOOK_SHOULDER, THREE.MathUtils.smoothstep(-player.pitch, 0.9, 1.3)), player);
   }
 }
