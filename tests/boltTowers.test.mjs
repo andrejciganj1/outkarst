@@ -117,6 +117,22 @@ test('the beam of a fork follows without end, and stops for whoever gets out of 
   assert.equal(hidden.tower.sweep.mesh.visible, false);
 });
 
+test('the beam of a fork leaves a line on the ground, which goes away', () => {
+  const seconds = FORK.charge + 8;
+  const { manager, tower } = duel('fork', { move: ({ velocity }) => velocity.set(0, 0, 8), seconds });
+  const pieces = manager.scorch.pieces(seconds);
+  assert.ok(manager.scorch.smoke.mesh.visible, 'smokes');
+  assert.ok(pieces.length > 10, `${pieces.length} pieces`);
+  for (let i = 1; i < pieces.length; i++) assert.ok(Math.hypot(pieces[i].a.x - pieces[i - 1].b.x, pieces[i].a.z - pieces[i - 1].b.z) < 0.01, 'in one line');
+  for (const { a } of pieces) assert.ok(Math.abs(a.y - tower.y) < 0.01, 'on the ground');
+  assert.ok(manager.scorch.reach > 10 && manager.scorch.reach < 60);
+  manager.scorch.update(0, seconds + 11);
+  assert.equal(manager.scorch.reach, -1);
+  manager.scorch.update(0, seconds);
+  manager.reset();
+  assert.equal(manager.scorch.pieces(seconds).length, 0);
+});
+
 test('rock in the way of the beam of a fork protects the player behind it', () => {
   const { hits, tower } = duel('fork', { seconds: FORK.charge + 6, move: (_, t, { bolts }) => { bolts._freeAlong = () => 100; } });
   assert.equal(hits, 0);
