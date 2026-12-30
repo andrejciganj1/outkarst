@@ -125,9 +125,10 @@ test('the beam of a fork leaves a line on the ground, which goes away', () => {
   assert.ok(pieces.length > 10, `${pieces.length} pieces`);
   for (let i = 1; i < pieces.length; i++) assert.ok(Math.hypot(pieces[i].a.x - pieces[i - 1].b.x, pieces[i].a.z - pieces[i - 1].b.z) < 0.01, 'in one line');
   for (const { a } of pieces) assert.ok(Math.abs(a.y - tower.y) < 0.01, 'on the ground');
-  assert.ok(manager.scorch.reach > 10 && manager.scorch.reach < 60);
+  for (const { b, sideB } of pieces) assert.ok(sideB.length() > 1 && Math.abs(sideB.y) < 0.01 && Math.abs(sideB.x) > Math.abs(sideB.z), `flat, across the way it went, at ${b.z}`);
+  assert.ok(manager.scorch.mesh.visible);
   manager.scorch.update(0, seconds + 11);
-  assert.equal(manager.scorch.reach, -1);
+  assert.equal(manager.scorch.mesh.visible, false);
   manager.scorch.update(0, seconds);
   manager.reset();
   assert.equal(manager.scorch.pieces(seconds).length, 0);

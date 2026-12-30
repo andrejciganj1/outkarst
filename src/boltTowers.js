@@ -399,7 +399,7 @@ export class BoltTowerManager {
     sweep.move(dt, t.feet, rules);
     sweep.trace(t.free, rules.reach);
     sweep.draw(0.85 * Math.min(1, 0.3 + t.timer * 4, 0.1 + left * 1.5), Math.min(1, left * 1.5), head);
-    if (sweep.lands) this.scorch.draw(t, sweep.end, elapsed);
+    if (sweep.lands) this.scorch.draw(t, sweep.end, elapsed, t.emitterPos, t.free);
     else this.scorch.lift();
     const distance = sweep.distance(player.position, head);
     this.activeChargeLevel = Math.max(this.activeChargeLevel, 0.25, 1 - distance / 28);
