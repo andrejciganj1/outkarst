@@ -17,7 +17,7 @@ import { findTopSurfaceY } from './volumetricWorld.js';
 export const HYDRA = { range: 600, charge: 1.1, shots: 6, interval: 0.36, cooldown: 2.4, speed: 110 };
 // blast: metres around the place where a shard lands that kill, unless rock is in between. The turning goes with the speed:
 // at the same ratio, the bend stays as wide
-export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 8, speed: 38, turnRate: 0.66, bendRate: 1.4, coast: 0.3, life: 20, blast: 2 };
+export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 8, speed: 38, turnRate: 0.66, bendRate: 1.4, coast: 0.3, life: 20, blast: 3 };
 // speed: metres per second over the ground (walking is 8); start: metres beside the player.
 // hide: seconds out of its sight that end the beam; it has no other end
 export const FORK = { range: 420, charge: 3.2, hide: 1, cooldown: 1.5, speed: 6.8, turnRate: 0.8, start: 24, reach: 900 };

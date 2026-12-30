@@ -103,9 +103,9 @@ test('a shard explodes where it lands: near is deadly, further away or behind ro
     assert.equal(bolts.list.length, 0);
     return hits;
   };
-  assert.equal(land(1.7), 1);
-  assert.equal(land(2.3), 0);
-  assert.equal(land(1.7, true), 0);
+  assert.equal(land(2.7), 1);
+  assert.equal(land(3.3), 0);
+  assert.equal(land(2.7, true), 0);
 });
 
 test('a shard that loses sight of the player flies on straight', () => {
