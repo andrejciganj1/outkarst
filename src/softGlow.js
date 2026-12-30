@@ -1,19 +1,26 @@
 import * as THREE from 'three/webgpu';
-import { max, pass, smoothstep, uniform } from 'three/tsl';
+import { max, pass, screenUV, smoothstep, vec2, vec4 } from 'three/tsl';
 import { bloom } from './bloomNode.js';
 import { crystalBoost } from './crystals.js';
 
-// Trial, only with ?glow=<strength>: light spills over around whatever is bright. Judged by the strongest colour
-// channel, not by luminance, or the blue crystals and the violet mana would count as dark.
-const FROM = 0.7, FULL = 1.1, RADIUS = 0.7, CRYSTALS = 2;
+// Light spills over around whatever is bright. Judged by the strongest colour channel, not by luminance, or the violet
+// mana and the blue crystals would count as dark. FROM lies above lit rock and sky, so those keep their look.
+const FROM = 0.7, FULL = 1.1, STRENGTH = 1.2, RADIUS = 0.7;
+const BRIGHTEST = 4; // Or the Arbiter's beam floods the view
+const CRYSTALS = 2;
+const TAP = 1 / (3 * 360); // The glow is worked out on 360 lines: nine samples for each point, or small lights flicker
 
-export function createSoftGlow(renderer, scene, camera, amount) {
-  const post = new THREE.PostProcessing(renderer);
+export function createSoftGlow(renderer, scene, camera) {
   crystalBoost.value = CRYSTALS;
+  const post = new THREE.PostProcessing(renderer);
   const color = pass(scene, camera).getTextureNode();
-  const from = uniform(FROM), full = uniform(FULL), strength = uniform(amount);
-  const bright = color.mul(smoothstep(from, full, max(color.r, max(color.g, color.b)))).min(4); // The Arbiter's beam must not flood the view
-  const glow = bloom(bright, 1, RADIUS, 0);
-  post.outputNode = color.add(glow.mul(strength));
-  return { render: () => post.render(), strength, from, full, glow, boost: crystalBoost };
+  let bright = vec4(0);
+  for (const x of [-1, 0, 1]) {
+    for (const y of [-1, 0, 1]) {
+      const c = color.uv(screenUV.add(vec2(x * TAP * 9 / 16, y * TAP)));
+      bright = bright.add(c.mul(smoothstep(FROM, FULL, max(c.r, max(c.g, c.b)))).min(BRIGHTEST));
+    }
+  }
+  post.outputNode = color.add(bloom(bright.div(9), STRENGTH, RADIUS, 0));
+  return { render: () => post.render() };
 }

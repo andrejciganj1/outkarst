@@ -1,13 +1,14 @@
 import * as THREE from 'three/webgpu';
 import { CRYSTAL_REACH, CRYSTAL_TABLE, fillCrystalTable } from './crystals.js';
 import { PULSAR_DIR } from './haze.js';
+import { sectorCovered, sectorSpheres, sectorsPerSide } from './sectors.js';
 import { SPAWN_X, SPAWN_Z, SPAWN_LAND, SANCTUM_X, SANCTUM_Z, TERRAIN_CFG, BOWL, REGIONS, SHELVES, CANYON, CAVES, HALL_PILLARS, SPIRES, ARCHES, DUNES, CRATER } from './terrainMath.js';
 
 // 5-Ring Nested GPU-Resident Clipmap 3D Volumetric Terrain Engine
 // Runs WGSL Compute Passes (2D column prepass -> 3D SDF -> 2-pass thin-sheet pruner ->
-// parallel bedrock grounding -> Surface Nets vertices -> quad emission -> clampIndirect)
+// parallel bedrock grounding -> Surface Nets vertices -> quad emission per sector)
 // directly into Three.js StorageBufferAttributes + IndirectStorageBufferAttribute
-// (ZERO CPU readback, 5 total drawIndirect calls out to ~17.8 km!).
+// (ZERO CPU readback, one drawIndirect call per sector in view (sectors.js), out to ~17.8 km!).
 
 const MAX_G = 192;
 const MAX_GY = 124; // Ring 0 uses gy=124 -> 615 / 123 = 5.0m exact isotropic voxels matching CPU collision!
@@ -15,17 +16,22 @@ const LOCAL_Y_MIN = TERRAIN_CFG.LOCAL_Y_MIN;
 const LOCAL_Y_SPAN = TERRAIN_CFG.LOCAL_Y_SPAN;
 
 const RING_CONFIGS = [
+  // sector: voxels per side of the squares it is drawn in, a multiple of 4 (sectors.js). Ring 0 is one: the player stands
+  // in the middle of it, so nearly all of it would be drawn anyway
   // g: voxels per side; each ring reaches g * voxelSize / 2 metres from the player
-  { voxelSize: 5.0,   g: 128, gy: 124, maxVerts: 1_200_000, recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0 },
-  { voxelSize: 10.0,  g: 192, gy: 84, maxVerts: 2_800_000,  recenterStep: 240,  castShadow: true,  receiveShadow: true,  holeMargin: 20 },
-  { voxelSize: 25.0,  g: 160, gy: 64, maxVerts: 2_800_000,  recenterStep: 600,  castShadow: true,  receiveShadow: true,  holeMargin: 50 },
-  { voxelSize: 60.0,  g: 160, gy: 52, maxVerts: 3_000_000,  recenterStep: 1440, castShadow: false, receiveShadow: false, holeMargin: 120 },
-  { voxelSize: 140.0, g: 128, gy: 52, maxVerts: 1_800_000,  recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 280 },
+  { voxelSize: 5.0,   g: 128, gy: 124, maxVerts: 1_200_000, recenterStep: 80,   castShadow: true,  receiveShadow: true,  holeMargin: 0, sector: 128 },
+  { voxelSize: 10.0,  g: 192, gy: 84, maxVerts: 2_800_000,  recenterStep: 240,  castShadow: true,  receiveShadow: true,  holeMargin: 20, sector: 32 },
+  { voxelSize: 25.0,  g: 160, gy: 64, maxVerts: 2_800_000,  recenterStep: 600,  castShadow: true,  receiveShadow: true,  holeMargin: 50, sector: 32 },
+  { voxelSize: 60.0,  g: 160, gy: 52, maxVerts: 3_000_000,  recenterStep: 1440, castShadow: false, receiveShadow: false, holeMargin: 120, sector: 32 },
+  { voxelSize: 140.0, g: 128, gy: 52, maxVerts: 1_800_000,  recenterStep: 2240, castShadow: false, receiveShadow: false, holeMargin: 280, sector: 32 },
 ];
+
+const MAX_SECTORS = Math.max(...RING_CONFIGS.map(({ g, sector }) => sectorsPerSide(g, sector) ** 2));
+const EMIT_BYTES = 16 + MAX_SECTORS * 16;
 
 const COMPUTE_WGSL = /* wgsl */ `
 struct Params {
-  origin: vec4<f32>,   // originX, originZ, voxelSizeXZ, 0
+  origin: vec4<f32>,   // originX, originZ, voxelSizeXZ, voxels per side of a sector
   dims: vec4<u32>,     // GX, GY, GZ, maxVerts
 };
 
@@ -59,11 +65,13 @@ struct Crystals {
   at: array<vec4<f32>, ${CRYSTAL_TABLE.SPAN * CRYSTAL_TABLE.SPAN * CRYSTAL_TABLE.SLOTS}>,
 };
 
-struct DrawIndirect {
-  vertexCount: atomic<u32>,
-  instanceCount: u32,
-  firstVertex: u32,
-  firstInstance: u32,
+// Quads are written sector by sector (sectors.js), so that each sector is one run of vertices
+struct Emit {
+  count: atomic<u32>, // Vertices so far, may go past maxVerts
+  first: u32,         // Where the current sector starts
+  sector: u32,
+  pad: u32,
+  draws: array<vec4<u32>, ${MAX_SECTORS}>, // drawIndirect arguments per sector
 };
 
 @group(0) @binding(0) var<uniform> params: Params;
@@ -73,7 +81,7 @@ struct DrawIndirect {
 @group(0) @binding(4) var<storage, read_write> cellVerts: array<vec4<f32>>;
 @group(0) @binding(5) var<storage, read_write> outPos: array<vec4<f32>>;
 @group(0) @binding(6) var<storage, read_write> outCol: array<vec4<f32>>;
-@group(0) @binding(7) var<storage, read_write> indirect: DrawIndirect;
+@group(0) @binding(7) var<storage, read_write> emitted: Emit;
 @group(0) @binding(8) var<storage, read_write> grounded: array<u32>; // From computeVertices on: the light at each vertex
 @group(0) @binding(9) var<uniform> crystals: Crystals;
 
@@ -1301,7 +1309,7 @@ fn emitQuad(ia: u32, ib: u32, ic: u32, id: u32, flip: bool, cell: f32) {
   let vc = cellVerts[ic];
   let vd = cellVerts[id];
   if (va.w < 0.5 || vb.w < 0.5 || vc.w < 0.5 || vd.w < 0.5) { return; }
-  let base = atomicAdd(&indirect.vertexCount, 6u);
+  let base = atomicAdd(&emitted.count, 6u);
   if (base + 6u > params.dims.w) { return; }
 
   let p0 = va.xyz;
@@ -1333,7 +1341,10 @@ fn emitQuad(ia: u32, ib: u32, ic: u32, id: u32, flip: bool, cell: f32) {
 
 // Pass 4: Emit Quads directly into Three.js StorageBufferAttributes
 @compute @workgroup_size(4, 4, 4)
-fn emitQuads(@builtin(global_invocation_id) gid: vec3<u32>) {
+fn emitQuads(@builtin(global_invocation_id) id: vec3<u32>) {
+  let size = u32(params.origin.w);
+  let perSide = params.dims.x / size;
+  let gid = id + vec3<u32>(emitted.sector % perSide, 0u, emitted.sector / perSide) * size;
   let gx = params.dims.x;
   let gy = params.dims.y;
   let gz = params.dims.z;
@@ -1381,13 +1392,13 @@ fn emitQuads(@builtin(global_invocation_id) gid: vec3<u32>) {
   }
 }
 
-// Pass 5: Clamp indirect.vertexCount to maxVerts so drawIndirect NEVER reads out-of-bounds!
+// Pass 5: Close a sector. Never past maxVerts, so drawIndirect NEVER reads out-of-bounds!
 @compute @workgroup_size(1, 1, 1)
-fn clampIndirect() {
-  let count = atomicLoad(&indirect.vertexCount);
-  if (count > params.dims.w) {
-    atomicStore(&indirect.vertexCount, params.dims.w);
-  }
+fn endSector() {
+  let end = min(atomicLoad(&emitted.count), params.dims.w / 6u * 6u);
+  emitted.draws[emitted.sector] = vec4<u32>(end - emitted.first, 1u, emitted.first, 0u);
+  emitted.first = end;
+  emitted.sector += 1u;
 }
 `;
 
@@ -1410,6 +1421,7 @@ export class GPUClipmapTerrain {
     this.densityABuf = this.device.createBuffer({ size: totalVoxels * 4, usage: GPUBufferUsage.STORAGE });
     this.densityBBuf = this.device.createBuffer({ size: totalVoxels * 4, usage: GPUBufferUsage.STORAGE });
     this.cellVertsBuf = this.device.createBuffer({ size: totalVoxels * 16, usage: GPUBufferUsage.STORAGE });
+    this.emitBuf = this.device.createBuffer({ size: EMIT_BYTES, usage: GPUBufferUsage.STORAGE | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST });
     this.groundedBuf = this.device.createBuffer({ size: totalVoxels * 4, usage: GPUBufferUsage.STORAGE });
 
     const shaderModule = this.device.createShaderModule({ code: COMPUTE_WGSL });
@@ -1445,22 +1457,16 @@ export class GPUClipmapTerrain {
     this.pipeMaskGnd = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'applyGroundMask' } });
     this.pipeVerts   = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'computeVertices' } });
     this.pipeQuads   = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'emitQuads' } });
-    this.pipeClamp   = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'clampIndirect' } });
+    this.pipeEnd     = this.device.createComputePipeline({ layout: pipeLayout, compute: { module: shaderModule, entryPoint: 'endSector' } });
 
     // Create the GPU-resident Clipmap Ring meshes using Three.js StorageBufferAttribute + IndirectStorageBufferAttribute
     this.version = 0;
     this.rings = RING_CONFIGS.map((cfg, ringIdx) => {
-      const posAttr = new THREE.StorageBufferAttribute(cfg.maxVerts, 4);
-      const colAttr = new THREE.StorageBufferAttribute(cfg.maxVerts, 4);
-      const indAttr = new THREE.IndirectStorageBufferAttribute(new Uint32Array([0, 1, 0, 0]), 4);
-
-      this.backend.createStorageAttribute(posAttr);
-      this.backend.createStorageAttribute(colAttr);
-      this.backend.createIndirectStorageAttribute(indAttr);
+      const posAttr = this._gpuOnlyAttribute(cfg.maxVerts);
+      const colAttr = this._gpuOnlyAttribute(cfg.maxVerts);
 
       const posGpuBuf = this.backend.get(posAttr).buffer;
       const colGpuBuf = this.backend.get(colAttr).buffer;
-      const indGpuBuf = this.backend.get(indAttr).buffer;
 
       const bindGroup = this.device.createBindGroup({
         layout: bindLayout,
@@ -1472,32 +1478,39 @@ export class GPUClipmapTerrain {
           { binding: 4, resource: { buffer: this.cellVertsBuf } },
           { binding: 5, resource: { buffer: posGpuBuf } },
           { binding: 6, resource: { buffer: colGpuBuf } },
-          { binding: 7, resource: { buffer: indGpuBuf } },
+          { binding: 7, resource: { buffer: this.emitBuf } },
           { binding: 8, resource: { buffer: this.groundedBuf } },
           { binding: 9, resource: { buffer: this.crystalBuf } },
         ],
       });
 
-      const geo = new THREE.BufferGeometry();
-      geo.setAttribute('position', posAttr);
-      geo.setAttribute('color', colAttr);
-      geo.setAttribute('gridCell', posAttr); // Same buffer; its w holds the cell (see emitQuad)
-      geo.setIndirect(indAttr);
+      const hole = new THREE.Vector4(1, 0, 1, 0);
+      const sectors = Array.from({ length: sectorsPerSide(cfg.g, cfg.sector) ** 2 }, () => {
+        const drawAttr = new THREE.IndirectStorageBufferAttribute(new Uint32Array([0, 1, 0, 0]), 4);
+        this.backend.createIndirectStorageAttribute(drawAttr);
+        const geo = new THREE.BufferGeometry();
+        geo.setAttribute('position', posAttr);
+        geo.setAttribute('color', colAttr);
+        geo.setAttribute('gridCell', posAttr); // Same buffer; its w holds the cell (see emitQuad)
+        geo.setIndirect(drawAttr);
+        geo.boundingSphere = new THREE.Sphere();
 
-      const mesh = new THREE.Mesh(geo, material);
-      mesh.castShadow = cfg.castShadow;
-      mesh.receiveShadow = cfg.receiveShadow;
-      mesh.frustumCulled = false;
-      mesh.matrixAutoUpdate = false;
-      mesh.updateMatrix();
-      mesh.userData.hole = new THREE.Vector4(1, 0, 1, 0);
-      scene.add(mesh);
+        const mesh = new THREE.Mesh(geo, material);
+        mesh.castShadow = cfg.castShadow;
+        mesh.receiveShadow = cfg.receiveShadow;
+        mesh.matrixAutoUpdate = false;
+        mesh.updateMatrix();
+        mesh.userData.hole = hole;
+        scene.add(mesh);
+        return { mesh, drawBuf: this.backend.get(drawAttr).buffer };
+      });
 
       return {
         index: ringIdx,
         cfg,
-        mesh,
-        indGpuBuf,
+        sectors,
+        hole,
+        posGpuBuf,
         bindGroup,
         centerX: NaN,
         centerZ: NaN,
@@ -1508,14 +1521,26 @@ export class GPUClipmapTerrain {
     this._pData = new ArrayBuffer(48);
     this._f32 = new Float32Array(this._pData);
     this._u32 = new Uint32Array(this._pData);
-    this._zeroIndirect = new Uint32Array([0, 1, 0, 0]);
+    this._emitStart = new Uint32Array(EMIT_BYTES / 4);
+  }
+
+  // A vec4 attribute that lives on the GPU alone. three would keep an array of the same size in memory (370 MB for all
+  // rings) and upload its zeros; it does not when the attribute already has a buffer.
+  _gpuOnlyAttribute(count) {
+    const attribute = new THREE.StorageBufferAttribute(1, 4);
+    attribute.count = count;
+    this.backend.get(attribute).buffer = this.device.createBuffer({
+      size: count * 16,
+      usage: GPUBufferUsage.STORAGE | GPUBufferUsage.VERTEX | GPUBufferUsage.COPY_SRC | GPUBufferUsage.COPY_DST,
+    });
+    return attribute;
   }
 
   // Rebuilding a ring takes the GPU tens of milliseconds, so it is cut into steps that run one per frame. Only the
   // last step writes what is drawn; until then the old mesh stays. The rings share their scratch buffers, so one
   // ring is rebuilt at a time.
   *_rebuild(ring, centerX, centerZ) {
-    const { voxelSize, g, gy, maxVerts } = ring.cfg;
+    const { voxelSize, g, gy, maxVerts, sector } = ring.cfg;
     // Align originX / originZ to exact voxelSize multiples so Ring 0 shares the exact 5m XZ lattice with CPU collision!
     const originX = centerX - (g / 2) * voxelSize;
     const originZ = centerZ - (g / 2) * voxelSize;
@@ -1525,7 +1550,7 @@ export class GPUClipmapTerrain {
     f32[0] = originX;
     f32[1] = originZ;
     f32[2] = voxelSize;
-    f32[3] = 0;
+    f32[3] = sector;
     u32[4] = g; u32[5] = gy; u32[6] = g; u32[7] = maxVerts;
     this.device.queue.writeBuffer(this.paramsBuf, 0, this._pData);
     // The coarser rings are too far away for their crystals to be seen
@@ -1558,8 +1583,16 @@ export class GPUClipmapTerrain {
     yield;
 
     // 4. Quads: replaces the mesh
-    this.device.queue.writeBuffer(ring.indGpuBuf, 0, this._zeroIndirect);
-    this._run(ring, [[this.pipeQuads, cells], [this.pipeClamp, [1, 1, 1]]]);
+    this.device.queue.writeBuffer(this.emitBuf, 0, this._emitStart);
+    const oneSector = [sector / 4, cells[1], sector / 4];
+    this._run(ring, ring.sectors.flatMap(() => [[this.pipeQuads, oneSector], [this.pipeEnd, [1, 1, 1]]]), (enc) => {
+      ring.sectors.forEach(({ drawBuf }, i) => enc.copyBufferToBuffer(this.emitBuf, 16 + i * 16, drawBuf, 0, 16));
+    });
+    sectorSpheres(originX, originZ, voxelSize, g, sector).forEach(({ x, y, z, radius }, i) => {
+      const sphere = ring.sectors[i].mesh.geometry.boundingSphere;
+      sphere.center.set(x, y, z);
+      sphere.radius = radius;
+    });
     ring.centerX = centerX;
     ring.centerZ = centerZ;
     ring.minX = originX;
@@ -1571,7 +1604,8 @@ export class GPUClipmapTerrain {
     this.version++; // Shadow maps drawn before this are out of date
   }
 
-  _run(ring, steps) {
+  // after: copies to add once the steps are done
+  _run(ring, steps, after) {
     const enc = this.device.createCommandEncoder();
     const pass = enc.beginComputePass();
     pass.setBindGroup(0, ring.bindGroup);
@@ -1580,6 +1614,7 @@ export class GPUClipmapTerrain {
       pass.dispatchWorkgroups(...size);
     }
     pass.end();
+    after?.(enc);
     this.device.queue.submit([enc.finish()]);
   }
 
@@ -1588,10 +1623,11 @@ export class GPUClipmapTerrain {
     const ring = this.rings[index], inner = this.rings[index - 1];
     if (!ring || !inner || Number.isNaN(ring.centerX) || Number.isNaN(inner.centerX)) return;
     const { voxelSize, holeMargin } = ring.cfg;
-    ring.mesh.userData.hole.set(
+    ring.hole.set(
       (inner.minX + holeMargin - ring.minX) / voxelSize, (inner.maxX - holeMargin - ring.minX) / voxelSize,
       (inner.minZ + holeMargin - ring.minZ) / voxelSize, (inner.maxZ - holeMargin - ring.minZ) / voxelSize
     );
+    ring.sectors.forEach(({ mesh }, i) => { mesh.visible = !sectorCovered(i, ring.cfg.g, ring.cfg.sector, ring.hole); });
   }
 
   update(playerX, playerZ) {

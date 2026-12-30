@@ -10,7 +10,7 @@ import { LaserTowerManager } from './towers.js';
 import { createSky } from './sky.js';
 import { AbilityCard } from './abilityCard.js';
 import { softGround } from './terrainMath.js';
-import { ResolutionControl } from './quality.js';
+import { ResolutionControl, resolutionSteps } from './quality.js';
 import { createSoftGlow } from './softGlow.js';
 
 // =========================================================
@@ -22,9 +22,12 @@ const renderer = new THREE.WebGPURenderer({
   antialias: true,
   powerPreference: 'high-performance',
 });
-const FULL_RATIO = Math.min(window.devicePixelRatio, 1.25);
-renderer.setPixelRatio(FULL_RATIO);
-const resolution = new ResolutionControl([1, 0.8, 0.64].map((s) => s * FULL_RATIO), (ratio) => renderer.setPixelRatio(ratio));
+const RATIOS = resolutionSteps(window.devicePixelRatio, window.screen.width * window.screen.height);
+renderer.setPixelRatio(RATIOS.steps[RATIOS.start]);
+const resolution = new ResolutionControl(RATIOS.steps, (ratio) => {
+  renderer.setPixelRatio(ratio);
+  sky.setPixelRatio(ratio);
+}, RATIOS.start);
 renderer.setSize(window.innerWidth, window.innerHeight);
 renderer.shadowMap.enabled = true;
 renderer.toneMapping = THREE.ACESFilmicToneMapping;
@@ -54,9 +57,8 @@ scene.add(ambientLight);
 
 const sky = createSky(scene);
 
-// Trial: ?glow=1.2 adds a soft glow around bright lights
-const GLOW = parseFloat(new URLSearchParams(window.location.search).get('glow')) || 0;
-const softGlow = GLOW > 0 ? createSoftGlow(renderer, scene, camera, GLOW) : null;
+// ?glow=0 turns the soft glow off, to compare looks and frame times
+const softGlow = new URLSearchParams(window.location.search).get('glow') === '0' ? null : createSoftGlow(renderer, scene, camera);
 const draw = () => (softGlow ? softGlow.render() : renderer.render(scene, camera));
 
 // =========================================================
@@ -268,6 +270,7 @@ function saveProgress(label = 'PROGRESS SAVED', quiet = false) {
     localStorage.setItem(SAVE_KEY, JSON.stringify(payload));
     lastAutoSavePos.copy(player.position);
     refreshSaveButtons();
+    if (gameState === 'PAUSED') prepareJumps();
     if (!quiet) showSaveToast(`${label} — ${formatDistance(distLeft)}`);
   } catch {
     showSaveToast('SAVE FAILED');
@@ -301,6 +304,15 @@ function showOnlyOverlay(target) {
   overlayCaught.classList.toggle('hidden', target !== overlayCaught);
   overlayVictory.classList.toggle('hidden', target !== overlayVictory);
   hud.classList.toggle('hidden', target !== null);
+  if (target && target !== overlayLoading) prepareJumps();
+}
+
+// The screens that offer a restart or a load get both places ready, so that neither freezes the game
+function prepareJumps() {
+  const places = [SPAWN_POS];
+  const save = readSaveData();
+  if (save && Number.isFinite(save.player.x) && Number.isFinite(save.player.z)) places.push(save.player);
+  world.prepareChunks(places);
 }
 
 function startOrResumeGame(isFreshReset = false) {
@@ -554,7 +566,10 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyP' && !e.repeat && player) {
     captureDebugScreenshot();
   }
-  if (e.code === 'KeyB' && !e.repeat && gameState === 'PLAYING') returnKey = true;
+  if (e.code === 'KeyB' && !e.repeat && gameState === 'PLAYING') {
+    returnKey = true;
+    if (!player.canHook) world.prepareChunks([mana.last ?? SPAWN_POS]); // Ready by the time the key was held long enough
+  }
   if (e.code === 'KeyE' && !e.repeat) {
     if (gameState === 'CARD') dismissCard();
     else tryDisableTower();

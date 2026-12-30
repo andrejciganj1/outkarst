@@ -1,8 +1,10 @@
 // Copy of three/addons/tsl/display/BloomNode.js (three.js r170, MIT licence). The original imports from 'three', which loads
-// a second copy of the library next to 'three/webgpu'; go back to it after an upgrade.
+// a second copy of the library next to 'three/webgpu'; go back to it after an upgrade. Changed: the size
+// is fixed (HEIGHT), so that the halos stay equally wide when the resolution changes (quality.js), and cost no more on sharp screens.
 import { HalfFloatType, RenderTarget, Vector2, Vector3, PostProcessingUtils } from 'three/webgpu';
 import { TempNode, nodeObject, Fn, float, NodeUpdateType, uv, passTexture, uniform, QuadMesh, NodeMaterial, Loop, texture, luminance, smoothstep, mix, vec4, uniformArray, add, int } from 'three/tsl';
 
+const HEIGHT = 360;
 const _quadMesh = /*@__PURE__*/ new QuadMesh();
 const _size = /*@__PURE__*/ new Vector2();
 
@@ -89,8 +91,8 @@ class BloomNode extends TempNode {
 
 	setSize( width, height ) {
 
-		let resx = Math.round( width / 2 );
-		let resy = Math.round( height / 2 );
+		let resx = Math.max( 16, Math.round( HEIGHT * width / height ) );
+		let resy = HEIGHT;
 
 		this._renderTargetBright.setSize( resx, resy );
 

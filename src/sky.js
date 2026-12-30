@@ -349,6 +349,10 @@ export function createSky(scene) {
   scene.add(dustPoints);
 
   return {
+    // Stars are one pixel large, so on a finer picture they must be brighter to stay as visible
+    setPixelRatio(ratio) {
+      starFieldMesh.material.color.setScalar(Math.max(1, (ratio / 1.25) ** 2));
+    },
     update(elapsed, cameraPos) {
       updateHaze(elapsed);
       dustUniforms.uTime.value = elapsed;
