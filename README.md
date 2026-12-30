@@ -7,6 +7,7 @@ Traverse stepped shelves, deep canyons, rock spires, giant arches and dunes bene
 ## Play Online
 
 - **Main Game**: https://andrejciganj1.github.io/outkarst/
+- **Tower studio** (try out fighting one kind of tower at a time): https://andrejciganj1.github.io/outkarst/tower-studio.html
 - **3D Volumetric Terrain Lab**: https://andrejciganj1.github.io/outkarst/terrain-lab.html
 - **WebGPU Compute Terrain Prototype**: https://andrejciganj1.github.io/outkarst/webgpu-lab.html
 
@@ -47,7 +48,7 @@ npm install
 npm run dev
 ```
 
-Open `http://localhost:5173/` for the game, `http://localhost:5173/terrain-lab.html` for the 3D Terrain Lab, or `http://localhost:5173/webgpu-lab.html` for the WebGPU Compute Terrain Lab.
+Open `http://localhost:5173/` for the game, `http://localhost:5173/tower-studio.html` for the tower studio, `http://localhost:5173/terrain-lab.html` for the 3D Terrain Lab, or `http://localhost:5173/webgpu-lab.html` for the WebGPU Compute Terrain Lab.
 
 To jump directly to any coordinate for debugging (add `&box=1` for a 1m floor calibration cube), pass URL params matching the `P` screenshot HUD:
 `http://localhost:5173/?x=120&z=3870&yaw=0&pitch=-8&autostart=1`
