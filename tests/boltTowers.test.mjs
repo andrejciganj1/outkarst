@@ -139,6 +139,27 @@ test('rock in the way of the beam of a fork protects the player behind it', () =
   assert.ok(tower.sweep.end.distanceTo(tower.emitterPos) < 100.1);
 });
 
+// Regression: the beam went through its own ramp when it crept past the foot of the tower
+test('the beam of a fork stops at its own ramp and deck, and leaves the ball freely', () => {
+  let solids = [];
+  const world = {
+    registerExtraSolids: (meshes) => { solids = meshes; }, getExtraSolidsBetween: () => solids, collision: new CollisionCache(() => ({ postMessage() {} })),
+  };
+  const [tower] = new BoltTowerManager(new THREE.Scene(), world, [{ id: 'q', kind: 'fork', x: 140, z: 4086 }]).towers;
+  const from = tower.emitterPos;
+  const free = (x, y, z) => {
+    const dir = new THREE.Vector3(tower.x + x, tower.y + y, tower.z + z).sub(from);
+    const distance = dir.length();
+    return tower.free(from, dir.normalize(), distance + 2) / distance;
+  };
+  assert.ok(free(5, 18, 5) < 1.05, 'the deck');
+  assert.ok(free(12, 0, 0) < 0.9, 'the ground behind the ramp');
+  for (let a = 0; a < 24; a++) { // Someone it can aim at is always further out than its own walls reach
+    const angle = (a / 24) * Math.PI * 2;
+    assert.ok(free(Math.cos(angle) * 60, 10, Math.sin(angle) * 60) > 0.5, `cut off at ${a * 15} degrees`);
+  }
+});
+
 test('disabling a tower stops it and its shards, and is saved', () => {
   const { manager, tower, player } = duel('spire', { seconds: 3 });
   assert.ok(manager.bolts.list.some((bolt) => bolt.homing));
