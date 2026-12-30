@@ -250,6 +250,20 @@ body {
   letter-spacing: 0.1em;
 }
 
+/* Green, a colour the exposure bar never takes: that one goes from pale blue to orange and red */
+#stamina-container {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+}
+
+#stamina-label {
+  font-size: 10px;
+  letter-spacing: 0.32em;
+  color: rgba(150, 225, 140, 0.85);
+}
+
 /* The dim part is what mana can still add */
 #stamina-track {
   position: relative;
@@ -271,7 +285,7 @@ body {
   position: relative;
   width: 100%;
   height: 100%;
-  background: rgba(228, 222, 213, 0.7);
+  background: #86d67c;
 }
 
 #stance-hint {
