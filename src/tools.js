@@ -1,10 +1,11 @@
 import * as THREE from 'three/webgpu';
 import { box, cut, group, place, screw, sweep, turned, v } from './shapes.js';
 import { cord, rubber, steel, strap } from './surfaces.js';
+import { ToolGlow } from './toolLight.js';
 
 // The climbing picks and the grappling hook up close.
 
-const bright = () => new THREE.MeshBasicMaterial({ color: 0x7ce8ff });
+const bright = () => new ToolGlow({ color: 0x7ce8ff });
 
 function materials(light) {
   return {

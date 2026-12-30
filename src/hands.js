@@ -10,9 +10,9 @@ const PICK_ELBOW = new THREE.Vector3(0.34, -0.6, 0.1); // From the eye, for the 
 const PICK_SHOULDER = new THREE.Vector3(0.36, -0.2, 0.16); // Instead of the elbow when looking down: out of view, so that no arm is seen to end
 const HOOK_ELBOW = new THREE.Vector3(0.52, -0.56, -0.12);
 const FILL = 1.5; // How fast new mana lights them up
-const MAX_BEND = 0.95; // Radians at the wrist. A pick that would take more, or is out of reach, is let go of
+const MAX_BEND = 0.95; // Radians at the wrist. A pick left behind that would take more, or is out of reach, is let go of
 const ARM = 1.3; // Metres from the shoulder to the handle
-const LET_GO = 14; // How fast a hand leaves the pick or comes back to it
+const LET_GO = 9; // How fast a hand leaves the pick or comes back to it
 const AWAY = new THREE.Vector3(0.55, -0.2, 0.4); // Where it goes then, out of view
 const UP = new THREE.Vector3(0, 1, 0);
 
@@ -40,6 +40,12 @@ const base = (() => {
   const inward = normal[far * 3] < 0;
   if (inward) normal = normal.map((x) => -x);
   return { n, quads, inward, position, rest, normal, ao: col(6, 30000), along: col(7, 8000), back: col(8, 30000), finger: col(9, 6000), arm: col(10, 30000), reach: col(11, 45000) };
+})();
+// Where the forearm ends, from the wrist. Its edge is ragged: this is the shortest place, a corner with fewer than four squares around it
+const ARM_END = (() => {
+  const squares = new Uint8Array(base.n);
+  for (const i of base.quads) squares[i]++;
+  return base.reach.reduce((end, x, i) => (x > 0.2 && squares[i] < 3 ? Math.min(end, x) : end), Infinity);
 })();
 const WRIST = new THREE.Vector3(...HAND.wrist), TO_ELBOW = new THREE.Vector3(...HAND.elbow).normalize();
 
@@ -124,7 +130,7 @@ function worn(light, power) {
 }
 
 const _x = new THREE.Vector3(), _z = new THREE.Vector3(), _handle = new THREE.Vector3(), _basis = new THREE.Matrix4();
-const _wanted = new THREE.Vector3(), _bend = new THREE.Quaternion(), _none = new THREE.Quaternion(), _one = new THREE.Vector3(1, 1, 1), _stretch = new THREE.Matrix4();
+const _wanted = new THREE.Vector3(), _bend = new THREE.Quaternion(), _rest = new THREE.Quaternion(), _one = new THREE.Vector3(1, 1, 1), _stretch = new THREE.Matrix4();
 
 class Arm {
   constructor(scene, layers, side, size) {
@@ -138,7 +144,7 @@ class Arm {
     this.toElbow = TO_ELBOW.clone().setX(TO_ELBOW.x * side);
     this.spin = Math.atan2(this.toElbow.x, this.toElbow.z);
     this.forearm.position.copy(this.wrist);
-    this.length = base.reach.reduce((a, b) => Math.max(a, b)) * size;
+    this.length = ARM_END * size;
     this.held = 1; // 0 when it let go
     palm.add(this.forearm);
     this.root.add(palm);
@@ -174,7 +180,9 @@ class Arm {
     _wanted.normalize().applyQuaternion(_bend.copy(this.root.quaternion).invert());
     const angle = this.toElbow.angleTo(_wanted), { x, y, z } = this.toElbow, k = far - 1;
     _bend.setFromUnitVectors(this.toElbow, _wanted);
-    this.forearm.quaternion.copy(_none).slerp(_bend, Math.min(1, MAX_BEND / Math.max(angle, 1e-3)));
+    this.forearm.quaternion.identity().slerp(_bend, Math.min(1, MAX_BEND / Math.max(angle, 1e-3)));
+    // In a swing that asks for more, the whole hand turns on the handle, or the arm would end in view
+    if (angle > MAX_BEND) this.root.quaternion.multiply(_rest.identity().slerp(_bend, 1 - MAX_BEND / angle));
     _stretch.set(1 + k * x * x, k * x * y, k * x * z, 0, k * x * y, 1 + k * y * y, k * y * z, 0, k * x * z, k * y * z, 1 + k * z * z, 0, 0, 0, 0, 1);
     this.forearm.matrix.compose(this.wrist, this.forearm.quaternion, _one).multiply(_stretch);
     return angle;
@@ -221,7 +229,7 @@ export class Hands {
   update(dt, player) {
     const { picks, hook, manaLight } = player;
     this.power.value += (manaLight - this.power.value) * (1 - Math.exp(-dt * FILL));
-    this._from.lerpVectors(PICK_ELBOW, PICK_SHOULDER, THREE.MathUtils.smoothstep(-player.pitch, 0.1, 0.7));
+    this._from.lerpVectors(PICK_ELBOW, PICK_SHOULDER, THREE.MathUtils.smoothstep(-player.pitch, 0, 0.5));
     [this.left, this.right].forEach((arm, i) => {
       const { mesh, t } = picks.hands[i];
       this._hold(dt, arm, mesh, picks.grip, this._from, player, t < 1);

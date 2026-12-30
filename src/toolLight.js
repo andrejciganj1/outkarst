@@ -119,13 +119,21 @@ export class CaveProbe {
 
 // The camera cuts off everything nearer than its near plane, which would slice arms and handles open. Up to CLOSE their
 // depth is squeezed into what is left in front of it, so they stay whole and in front of the rock.
-class ToolMaterial extends THREE.MeshStandardNodeMaterial {
+const nearSafe = (Kind) => class extends Kind {
+  customProgramCacheKey() {
+    return `${super.customProgramCacheKey()}near`; // Or a plain one could get its shader
+  }
+
   setupPosition(builder) {
     const clip = super.setupPosition(builder), { w } = clip;
-    const squeezed = w.mul(w).mul(cameraNear.div(CLOSE).oneMinus().div(CLOSE));
+    // Behind the eye it has to stay in proportion to w, or triangles that reach there are cut where they should not be
+    const start = 0.2, slope = cameraNear.div(CLOSE).oneMinus().sub(start).div(CLOSE);
+    const squeezed = w.mul(w.max(0).mul(slope).add(start));
     return vec4(clip.xy, w.lessThan(CLOSE).select(squeezed, clip.z), w);
   }
-}
+};
+const ToolMaterial = nearSafe(THREE.MeshStandardNodeMaterial);
+export const ToolGlow = nearSafe(THREE.MeshBasicNodeMaterial); // For their lamps
 
 export class ToolLight {
   constructor(crystals = []) {

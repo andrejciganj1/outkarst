@@ -12,6 +12,7 @@ const STOW_TIME = 0.2;
 const SPREAD = 0.27; // Sideways from the middle of the view
 const AIM_AHEAD = 0.45; // Ahead of the middle of the view, so a pick crosses it as the player climbs
 const REACH = 1.25; // From the eye, along the rock
+const OUT_OF_HAND = 0.6; // Below the eye: the hand has let go of a pick this low (hands.js)
 const BITE = 0.05; // How deep the tip sits in the rock
 
 const SIZE = 1.25;
@@ -154,8 +155,8 @@ export class ClimbingPicks {
       this._ray.far = 1.9;
       const hit = this._ray.intersectObjects(rock, false)[0];
       if (!hit) continue;
-      // A pick left far behind is out of view: swing it from the hip, not all the way from there
-      if (!hand.mesh.visible || hand.mesh.position.distanceTo(this._eye) > 1.5) this._hip(hand, player);
+      // A pick left behind is out of view: swing it from the hip, not all the way from there
+      if (!hand.mesh.visible || hand.mesh.position.distanceTo(this._eye) > 1.5 || this._eye.y - hand.mesh.position.y > OUT_OF_HAND) this._hip(hand, player);
       hand.from.copy(hand.mesh.position);
       hand.fromQuat.copy(hand.mesh.quaternion);
       hand.normal.copy(normal);
