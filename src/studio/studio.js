@@ -4,6 +4,7 @@ import { BoltTowerManager } from '../boltTowers.js';
 import { MANA_FOR_CLIMBING, MANA_FOR_FULL, MANA_FOR_HOOK, manaLightFor, maxStaminaFor } from '../mana.js';
 import { Player } from '../player.js';
 import { resolutionSteps, ResolutionControl } from '../quality.js';
+import { saveToFolder } from '../saveToFolder.js';
 import { createSky } from '../sky.js';
 import { createSoftGlow } from '../softGlow.js';
 import { LaserTowerManager } from '../towers.js';
@@ -162,6 +163,18 @@ function disable() {
   return current.lasers.disableNearbyTower(callbacks) || current.bolts.disableNearbyTower(callbacks);
 }
 
+async function screenshot() {
+  glow.render(); // The canvas can only be read right after drawing
+  const image = canvas.toDataURL('image/png');
+  const { arena, lasers, bolts } = current, { x, y, z } = player.position;
+  const saved = await saveToFolder(image, {
+    x, y, z, yaw: THREE.MathUtils.radToDeg(player.yaw), pitch: THREE.MathUtils.radToDeg(player.pitch),
+    studio: arena.name, towers: [...lasers.towers, ...bolts.towers].map((t) => ({ kind: t.kind ?? 'laser', state: t.state, disabled: t.disabled })),
+    ...fight, tools: TOOLS[tools].label, url: `tower-studio.html?arena=${index + 1}`,
+  });
+  toast(saved ? 'SCREENSHOT IN FOLDER' : 'SCREENSHOTS ONLY WORK IN A LOCAL COPY');
+}
+
 window.addEventListener('mousedown', (e) => {
   if (!playing || e.button !== 0) return;
   if (document.pointerLockElement === null) { play(); return; }
@@ -184,6 +197,7 @@ window.addEventListener('keydown', (e) => {
   if (e.code === 'KeyH') nextOption('hits');
   if (e.code === 'KeyT') nextOption('tools');
   if (e.code === 'KeyE' && playing) disable();
+  if (e.code === 'KeyP') screenshot();
 });
 document.addEventListener('pointerlockchange', () => {
   if (document.pointerLockElement === null) setPlaying(false);
