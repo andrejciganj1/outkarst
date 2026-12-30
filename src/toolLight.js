@@ -1,5 +1,5 @@
 import * as THREE from 'three/webgpu';
-import { cameraViewMatrix, float, normalView, uniform, vec3, vec4 } from 'three/tsl';
+import { cameraViewMatrix, float, mix, normalView, positionViewDirection, reflect, smoothstep as smoothstepNode, uniform, vec3, vec4 } from 'three/tsl';
 import { CRYSTAL_POWER, CRYSTAL_REACH, setCrystalLight } from './crystals.js';
 import { PULSAR_DIR } from './haze.js';
 import { regionTint, sampleColumnContext, sampleWorldDensityWithColumn } from './terrainMath.js';
@@ -123,15 +123,33 @@ export class ToolLight {
   }
 
   // Needs receiveShadow on its meshes: without it three asks neither the pulsar's shade nor the Arbiter's shadow
-  material({ color, emissive, ...rest }) {
-    const material = new THREE.MeshStandardNodeMaterial({ color, flatShading: true, ...rest });
-    const own = new THREE.Color(emissive), albedo = new THREE.Color(color);
-    const dir = cameraViewMatrix.mul(vec4(this._uDir, 0)).xyz;
-    const facing = normalView.dot(dir).mul(0.4).add(0.6); // The lit walls all around throw some of it back
-    material.aoNode = this._uDay;
+  // surface: nodes for what a plain colour cannot show: color, normal (in view space), roughness, metalness, ao, and
+  // shine: how much of the sky and the ground it mirrors
+  material({ color = 0xffffff, emissive = 0, surface = null, ...rest }) {
+    const material = new THREE.MeshStandardNodeMaterial({ color, flatShading: !surface, ...rest });
+    const own = new THREE.Color(emissive), plain = new THREE.Color(color);
+    const albedo = surface?.color ?? vec3(plain.r, plain.g, plain.b);
+    const normal = surface?.normal ?? normalView, ao = surface?.ao ?? float(1);
+    const inView = (v) => cameraViewMatrix.mul(vec4(v, 0)).xyz;
+    const facing = normal.dot(inView(this._uDir)).mul(0.4).add(0.6); // The lit walls all around throw some of it back
+    const ownLight = this._uDay.mul(1 - OWN_LIGHT).add(OWN_LIGHT);
+    material.aoNode = this._uDay.mul(ao);
     material.userData.pulsarShade = float(this._uSun); // Read by the pulsar's light (sky.js)
-    material.emissiveNode = vec3(own.r, own.g, own.b).mul(this._uDay.mul(1 - OWN_LIGHT).add(OWN_LIGHT))
-      .add(vec3(albedo.r, albedo.g, albedo.b).mul(this._uGlow).mul(facing));
+    let emitted = vec3(own.r, own.g, own.b).mul(ownLight).mul(ao).add(albedo.mul(this._uGlow).mul(facing).mul(ao));
+    if (surface) {
+      material.colorNode = albedo;
+      material.normalNode = normal;
+      if (surface.roughness) material.roughnessNode = surface.roughness;
+      if (surface.metalness) material.metalnessNode = surface.metalness;
+      emitted = emitted.add(albedo.mul(ownLight).mul(ao).mul(0.1));
+      if (surface.shine) {
+        const up = reflect(positionViewDirection.negate(), normal).dot(inView(vec3(0, 1, 0)));
+        const sky = mix(vec3(0.1, 0.065, 0.05), vec3(0.34, 0.42, 0.6), smoothstepNode(-0.25, 0.35, up)).mul(ownLight);
+        emitted = emitted.add(sky.add(vec3(this._uGlow).mul(up.mul(0.3).add(0.5))).mul(surface.shine).mul(ao));
+      }
+      if (surface.light) emitted = emitted.add(surface.light);
+    }
+    material.emissiveNode = emitted;
     return material;
   }
 
