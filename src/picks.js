@@ -27,6 +27,7 @@ const UP = new THREE.Vector3(0, 1, 0);
 export class ClimbingPicks {
   constructor(scene, light) {
     this.light = light;
+    this.warmUp = 2; // Drawn at size 0 for the first frames, so that the first climb does not wait for shaders
     const { parts, materials } = pickParts(light, GRIP_RADIUS * PICK_HAND / SIZE);
     this.grip = PICK_GRIP; // Where a hand holds it
     this.hands = [-1, 1].map((side) => {
@@ -79,6 +80,16 @@ export class ClimbingPicks {
 
   update(dt, player, rock, onPick) {
     const { climber } = player;
+    if (this.warmUp > 0) {
+      this.warmUp--;
+      const warm = this.warmUp > 0;
+      for (const { mesh } of this.hands) {
+        mesh.visible = warm;
+        mesh.scale.setScalar(warm ? 1e-6 : SIZE);
+      }
+      this.chipMesh.visible = warm; // Its chips are all of size 0
+      if (warm) return;
+    }
     this._updateChips(dt);
     this._eye.copy(player.position).addScaledVector(UP, player.eyeHeight).add(climber.head);
     if (!climber.active) {

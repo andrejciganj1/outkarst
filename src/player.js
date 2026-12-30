@@ -1,4 +1,5 @@
 import * as THREE from 'three/webgpu';
+import { float, Fn } from 'three/tsl';
 import {
   findTopSurfaceY,
   getMacroElevation,
@@ -12,7 +13,7 @@ import { flightTime, Hook } from './hook.js';
 import { HookSlip } from './hookSlip.js';
 import { ClimbingPicks } from './picks.js';
 import { Hands } from './hands.js';
-import { ToolLight } from './toolLight.js';
+import { TORCH_DECAY, ToolLight } from './toolLight.js';
 import { softGround } from './terrainMath.js';
 
 const STAND_EYE_HEIGHT = 1.35;
@@ -90,7 +91,12 @@ export class Player {
     this.isMoving = false;
     this.flashlightOn = false;
 
-    this.flashlight = new THREE.SpotLight(0xdceeff, 0, 115, 0.68, 0.85, 1.3);
+    this.flashlight = new THREE.SpotLight(0xdceeff, 0, 115, 0.68, 0.85, TORCH_DECAY);
+    // No shadow map: only a place where tools say how much of it they take, as for the pulsar (sky.js)
+    this.flashlight.castShadow = true;
+    this.flashlight.shadow.autoUpdate = false;
+    const shade = Fn((builder) => builder.material.userData.torchShade ?? float(1));
+    Object.defineProperty(this.flashlight.shadow, 'shadowNode', { value: shade(), enumerable: false });
     this.flashlight.position.set(0.18, -0.14, -0.1);
     this.flashlightTarget = new THREE.Object3D();
     this.flashlightTarget.position.set(0, -0.06, -12);
@@ -514,7 +520,7 @@ export class Player {
         this.hook.release();
       }
     }
-    this.toolLight.update(dt, this.camera.position, this.flashlightOn);
+    this.toolLight.update(dt, this.camera.position, this.flashlightOn ? this.flashlight.intensity : 0);
     this.hook.update(dt, this.camera, this.hookSlip.point);
     this.hands.update(dt, this);
   }

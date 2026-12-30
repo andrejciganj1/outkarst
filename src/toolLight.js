@@ -1,5 +1,7 @@
 import * as THREE from 'three/webgpu';
-import { cameraViewMatrix, float, mix, normalView, positionViewDirection, reflect, smoothstep as smoothstepNode, uniform, vec3, vec4 } from 'three/tsl';
+import {
+  cameraNear, cameraViewMatrix, float, length, mix, normalView, positionView, positionViewDirection, reflect, smoothstep as smoothstepNode, uniform, vec3, vec4,
+} from 'three/tsl';
 import { CRYSTAL_POWER, CRYSTAL_REACH, setCrystalLight } from './crystals.js';
 import { PULSAR_DIR } from './haze.js';
 import { regionTint, sampleColumnContext, sampleWorldDensityWithColumn } from './terrainMath.js';
@@ -12,6 +14,10 @@ const MAX_CRYSTALS = 4; // The strongest ones around the player
 const JUMP = 25; // Metres in one frame: a load or respawn, so look around at once
 const EASE = 6;
 const OWN_LIGHT = 0.16; // Of the light tools have of their own outside: enough to make them out in the dark, like the rock
+
+export const TORCH_DECAY = 1.3;
+const TORCH = 5; // Most light the flashlight throws on a tool: it is made to reach far, and a hand's breadth away it would be blinding
+const CLOSE = 0.6; // Metres from the eye. Nearer than this, tools are not cut off by the camera's near plane
 
 const smoothstep = THREE.MathUtils.smoothstep;
 
@@ -111,6 +117,16 @@ export class CaveProbe {
   }
 }
 
+// The camera cuts off everything nearer than its near plane, which would slice arms and handles open. Up to CLOSE their
+// depth is squeezed into what is left in front of it, so they stay whole and in front of the rock.
+class ToolMaterial extends THREE.MeshStandardNodeMaterial {
+  setupPosition(builder) {
+    const clip = super.setupPosition(builder), { w } = clip;
+    const squeezed = w.mul(w).mul(cameraNear.div(CLOSE).oneMinus().div(CLOSE));
+    return vec4(clip.xy, w.lessThan(CLOSE).select(squeezed, clip.z), w);
+  }
+}
+
 export class ToolLight {
   constructor(crystals = []) {
     this.probe = new CaveProbe(crystals);
@@ -120,13 +136,14 @@ export class ToolLight {
     this._uGlow = uniform(new THREE.Color(0, 0, 0));
     this._uDir = uniform(this.probe.toCrystals);
     this.uLevel = uniform(this.level);
+    this._uTorch = uniform(0);
   }
 
   // Needs receiveShadow on its meshes: without it three asks neither the pulsar's shade nor the Arbiter's shadow
   // surface: nodes for what a plain colour cannot show: color, normal (in view space), roughness, metalness, ao, and
   // shine: how much of the sky and the ground it mirrors
   material({ color = 0xffffff, emissive = 0, surface = null, ...rest }) {
-    const material = new THREE.MeshStandardNodeMaterial({ color, flatShading: !surface, ...rest });
+    const material = new ToolMaterial({ color, flatShading: !surface, ...rest });
     const own = new THREE.Color(emissive), plain = new THREE.Color(color);
     const albedo = surface?.color ?? vec3(plain.r, plain.g, plain.b);
     const normal = surface?.normal ?? normalView, ao = surface?.ao ?? float(1);
@@ -135,6 +152,7 @@ export class ToolLight {
     const ownLight = this._uDay.mul(1 - OWN_LIGHT).add(OWN_LIGHT);
     material.aoNode = this._uDay.mul(ao);
     material.userData.pulsarShade = float(this._uSun); // Read by the pulsar's light (sky.js)
+    material.userData.torchShade = length(positionView).pow(TORCH_DECAY).mul(TORCH).div(this._uTorch.max(1)).min(1); // Read by the flashlight
     let emitted = vec3(own.r, own.g, own.b).mul(ownLight).mul(ao).add(albedo.mul(this._uGlow).mul(facing).mul(ao));
     if (surface) {
       material.colorNode = albedo;
@@ -153,13 +171,15 @@ export class ToolLight {
     return material;
   }
 
-  update(dt, eye, flashlightOn) {
+  // torch: how strong the flashlight is, 0 when off
+  update(dt, eye, torch) {
     const { probe } = this;
     probe.update(dt, eye);
     this._uDay.value = probe.day;
     this._uSun.value = probe.sun;
+    this._uTorch.value = torch;
     const glow = setCrystalLight(this._uGlow.value, eye.z).multiplyScalar(probe.glow * CRYSTAL_POWER);
-    const base = Math.max(OWN_LIGHT + (1 - OWN_LIGHT) * probe.day, flashlightOn ? 0.75 : 0);
+    const base = Math.max(OWN_LIGHT + (1 - OWN_LIGHT) * probe.day, torch > 0 ? 0.75 : 0);
     this.level.setRGB(Math.min(1, base + glow.r * 0.6), Math.min(1, base + glow.g * 0.6), Math.min(1, base + glow.b * 0.6));
   }
 }

@@ -1,6 +1,6 @@
 import {
-  abs, attribute, cross, dFdx, dFdy, exp, float, length, max, mix, mx_noise_float, mx_worley_noise_float, normalView,
-  positionGeometry, positionView, sign, sin, smoothstep, vec3,
+  abs, attribute, cross, dFdx, dFdy, exp, float, length, max, mix, mx_noise_float, normalView,
+  positionGeometry, positionView, sign, sin, smoothstep, varying, vec3, vec4,
 } from 'three/tsl';
 
 // What skin, leather, steel and rubber look like up close. All worked out per pixel from noise, without images.
@@ -19,7 +19,7 @@ function relief(at, height) {
 const seen = (p, size) => smoothstep(size * 0.55, size * 0.2, max(length(dFdx(p)), length(dFdy(p))));
 
 const noise = (p) => mx_noise_float(p);
-const cells = (p) => mx_worley_noise_float(p);
+const cells = (p) => noise(p).mul(0.5).add(0.5); // Grain. Real cells (mx_worley_noise_float) look a little better, but cost as much as ten of these
 const bell = (x, width) => exp(x.div(width).pow2().negate());
 const c3 = (hex) => {
   const lin = (v) => ((v / 255 + 0.055) / 1.055) ** 2.4;
@@ -38,43 +38,44 @@ const knuckles = bell(along.add(0.1), 0.3).mul(onFinger);
 const onHand = { p: rest, along, back, reach };
 const jointsAt = (x) => bell(x.sub(1), 0.17).add(bell(x.sub(2), 0.14)).mul(onFinger);
 
+// Slow changes are worked out per vertex, a few millimetres apart; only what is finer costs something per pixel
+const spots = varying(vec4(noise(rest.mul(45)), noise(rest.mul(28)).add(noise(rest.mul(120)).mul(0.5)), noise(rest.mul(160)), noise(rest.mul(40))));
+
 function skinHeight({ p, along: x }) {
-  const pores = cells(p.mul(1000)).mul(0.00007).mul(seen(rest, 0.001));
-  const lines = abs(noise(p.mul(300))).mul(0.00016).mul(seen(rest, 0.003)).add(abs(noise(p.mul(vec3(130, 210, 130)))).mul(0.0003));
-  const folds = sin(x.mul(75).add(noise(p.mul(160)).mul(2.5))).mul(0.5).add(0.5).mul(jointsAt(x)).mul(0.00055);
-  return pores.add(noise(p.mul(60)).mul(0.0009)).sub(lines).sub(folds);
+  const pores = noise(p.mul(900)).mul(0.00004).mul(seen(rest, 0.001));
+  const lines = abs(noise(p.mul(vec3(150, 230, 150)))).mul(0.00034);
+  const folds = sin(x.mul(75).add(spots.z.mul(2.5))).mul(0.5).add(0.5).mul(jointsAt(x)).mul(0.00055);
+  return pores.sub(lines).sub(folds);
 }
 
 // veins: their colour when lit; power: 0 dark .. 1 all of them, from the fingertips up to the elbow
-export function skin({ tone = 0x97694c, flush = 0x80463a, dirt = 0.6, veins = null, power = float(1) } = {}) {
+export function skin({ tone, flush, dirt, veins, power }) {
   const nail = smoothstep(2.4, 2.5, along).mul(smoothstep(0.83, 0.93, back)).mul(onFinger);
-  const blotches = noise(rest.mul(45)).mul(0.5).add(0.5);
-  const grime = smoothstep(0.1, 0.55, noise(rest.mul(28)).add(noise(rest.mul(120)).mul(0.5))).mul(dirt)
-    .add(joints.mul(0.35 * dirt)).clamp(0, 1);
+  const blotches = spots.x.mul(0.5).add(0.5);
+  const grime = smoothstep(0.1, 0.55, spots.y).mul(dirt).add(joints.mul(0.35 * dirt)).clamp(0, 1);
   let color = mix(c3(tone), c3(flush), blotches.mul(0.22).add(joints.mul(0.25)).add(smoothstep(2.1, 2.8, along).mul(0.3)));
   color = mix(color, c3(tone).mul(1.35), smoothstep(0.1, -0.7, back).mul(0.4)); // Palms are lighter
   color = mix(color, c3(0x2a1c14), grime.mul(0.55));
   color = mix(color, c3(0xb08c7a), nail.mul(0.5));
-  const surface = {
-    color: color.mul(mix(vec3(0.42, 0.2, 0.16), vec3(1, 1, 1), smoothstep(0, 0.75, occlusion))),
+  color = color.mul(mix(vec3(0.42, 0.2, 0.16), vec3(1, 1, 1), smoothstep(0, 0.75, occlusion)));
+
+  // Veins: thin and branching, on the back of the hand and up the arm
+  const p = rest.mul(30), bent = varying(p.add(noise(p.mul(0.9)).mul(0.5)).add(noise(p.mul(3.1).add(4)).mul(0.12)));
+  const wide = abs(noise(bent)), thin = abs(noise(bent.mul(2.1).add(9)));
+  const where = smoothstep(-0.3, 0.35, back.add(onFinger.oneMinus().mul(0.25)));
+  const beat = varying(noise(p.mul(0.45).add(2)).mul(0.5).add(0.62).clamp(0.15, 1));
+  const vein = smoothstep(power.mul(0.022).add(0.02), 0.005, wide).add(smoothstep(0.03, 0.006, thin).mul(0.35).mul(smoothstep(0.4, 0.1, wide)));
+  // Metres from the fingertips, about 0.1 at the wrist
+  const up = max(reach, -0.1).add(0.1).add(max(along, 0).oneMinus().add(2).mul(0.03).sub(0.09).mul(onFinger)).add(spots.w.mul(0.02));
+  const front = power.mul(0.4), lit = smoothstep(front, front.sub(0.07), up).mul(smoothstep(0, 0.08, power));
+  return {
+    color: mix(color, color.mul(vec3(0.42, 0.5, 0.62)), vein.min(1).mul(where).mul(0.7)), // Still there when dark
     normal: relief(onHand, (at) => skinHeight(at).mul(nail.oneMinus())),
     roughness: mix(float(0.62), float(0.3), nail).add(grime.mul(0.25)),
     metalness: float(0), ao: occlusion, shine: mix(float(0.05), float(0.16), nail),
+    light: c3(veins).mul(vein.mul(power.mul(1.2).add(0.2)).add(smoothstep(0.26, 0.0, wide).mul(power.pow2()).mul(0.16)))
+      .mul(where).mul(beat).mul(lit),
   };
-  if (veins) {
-    // Thin and branching, on the back of the hand and up the arm
-    const p = rest.mul(vec3(30, 30, 30)), bent = p.add(noise(p.mul(0.9)).mul(0.5)).add(noise(p.mul(3.1).add(4)).mul(0.12));
-    const wide = abs(noise(bent)), thin = abs(noise(bent.mul(2.1).add(9)));
-    const where = smoothstep(-0.3, 0.35, back.add(onFinger.oneMinus().mul(0.25))), beat = noise(p.mul(0.45).add(2)).mul(0.5).add(0.62).clamp(0.15, 1);
-    const vein = smoothstep(power.mul(0.022).add(0.02), 0.005, wide).add(smoothstep(0.03, 0.006, thin).mul(0.35).mul(smoothstep(0.4, 0.1, wide)));
-    // Metres from the fingertips, about 0.1 at the wrist
-    const up = max(reach, -0.1).add(0.1).add(max(along, 0).oneMinus().add(2).mul(0.03).sub(0.09).mul(onFinger)).add(noise(rest.mul(40)).mul(0.02));
-    const front = power.mul(0.4), lit = smoothstep(front, front.sub(0.07), up).mul(smoothstep(0, 0.08, power));
-    surface.color = mix(surface.color, surface.color.mul(vec3(0.42, 0.5, 0.62)), vein.min(1).mul(where).mul(0.7)); // Still there when dark
-    surface.light = c3(veins).mul(vein.mul(power.mul(1.2).add(0.2)).add(smoothstep(0.26, 0.0, wide).mul(power.pow2()).mul(0.16)))
-      .mul(where).mul(beat).mul(lit);
-  }
-  return surface;
 }
 
 export function leather({ tone = 0x4c2d1b, worn = 0x8c6440 } = {}) {
