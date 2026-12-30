@@ -19,6 +19,7 @@ test('every tower can be walked up, from the ground to the top', () => {
   const paths = {
     laser: [[-R - 10, R], [-R, R], [R, R], [R, -R], [-R, -R], [-R, R], [0, 0]],
     hydra: [[-R - 10, R], [-R, R], [R, R], [5.5, 3], [5.5, -5.5], [-5.5, -5.5]], // Up, and around the necks
+    fork: [[-R - 10, R], [-R, R], [R, R], [R, -R], [-R, -R], [-5.6, -5.6], [5.6, -5.6], [5.6, 5.6]], // Up, and around the pillar
     spire: [[-R - 10, R], [-R, R], [R, R], [R, -R], [3, -5.8], [-5.8, -5.8]],
   };
   const ray = new THREE.Raycaster();

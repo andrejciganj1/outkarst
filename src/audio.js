@@ -97,6 +97,20 @@ export class DreadAudio {
     this.beamGain.connect(this.master);
     this.beamOsc.start();
 
+    // The beam of a Fork: a higher, thinner hum that rises as it comes near
+    this.sweepOsc = this.ctx.createOscillator();
+    this.sweepOsc.type = 'sawtooth';
+    this.sweepOsc.frequency.value = 150;
+    const sweepFilter = this.ctx.createBiquadFilter();
+    sweepFilter.type = 'lowpass';
+    sweepFilter.frequency.value = 1100;
+    this.sweepGain = this.ctx.createGain();
+    this.sweepGain.gain.value = 0;
+    this.sweepOsc.connect(sweepFilter);
+    sweepFilter.connect(this.sweepGain);
+    this.sweepGain.connect(this.master);
+    this.sweepOsc.start();
+
     // 4. The Arbiter up close: a rumble in the ground, the roar of the burning beam, and stone grinding as its spikes turn
     const noiseLayer = (type, frequency, q) => {
       const source = this.ctx.createBufferSource();
@@ -486,12 +500,14 @@ export class DreadAudio {
 
   playBoltCharge(kind) {
     if (kind === 'hydra') for (let i = 0; i < 3; i++) this._sweep({ type: 'triangle', from: 170 + i * 60, to: 330 + i * 110, time: 0.34, gain: 0.16, delay: i * 0.33 });
+    else if (kind === 'fork') for (const from of [70, 105]) this._sweep({ type: 'triangle', from, to: from * 7, time: 3.1, gain: 0.15 });
     else this._sweep({ type: 'sine', from: 300, to: 1250, time: 1.5, gain: 0.12 });
   }
 
   playBoltFire(kind, distance) {
     const gain = 0.24 / (1 + distance / 180);
     if (kind === 'hydra') this._sweep({ from: 900, to: 140, time: 0.17, gain, cutoff: 3200 });
+    else if (kind === 'fork') this._sweep({ type: 'sawtooth', from: 520, to: 90, time: 0.6, gain: gain * 1.3, cutoff: 1400 });
     else this._sweep({ type: 'sawtooth', from: 190, to: 620, time: 0.7, gain, cutoff: 1500 });
   }
 
@@ -658,13 +674,14 @@ export class DreadAudio {
     set(this.flapBeat.frequency, 9 + 15 * rush);
   }
 
-  update(dt, watcher, isPlaying, rush = 0) {
+  // sweep: 0..1, how near the beam of a Fork is (boltTowers.sweepNearness)
+  update(dt, watcher, isPlaying, rush = 0, sweep = 0) {
     if (!this.initialized || !this.ctx) return;
     const now = this.ctx.currentTime;
     this.setAirRush(isPlaying ? rush : 0);
 
     if (!isPlaying) {
-      for (const g of [this.beamGain, this.rumble.gain, this.roar.gain, this.grind.gain]) g.gain.setTargetAtTime(0, now, 0.2);
+      for (const g of [this.beamGain, this.sweepGain, this.rumble.gain, this.roar.gain, this.grind.gain]) g.gain.setTargetAtTime(0, now, 0.2);
       return;
     }
 
@@ -673,6 +690,9 @@ export class DreadAudio {
     const targetBeamVol = (prox * prox) * (watcher.state === 'LOCKED' ? 0.35 : 0.2);
     this.beamGain.gain.setTargetAtTime(targetBeamVol, now, 0.1);
     this.beamOsc.frequency.setTargetAtTime(86 + prox * 65, now, 0.1);
+
+    this.sweepGain.gain.setTargetAtTime(0.16 * sweep, now, 0.08);
+    this.sweepOsc.frequency.setTargetAtTime(130 + 190 * sweep, now, 0.08);
 
     const { menace } = watcher;
     this.rumble.gain.gain.setTargetAtTime(menace * 6, now, 0.15);

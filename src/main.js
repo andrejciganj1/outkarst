@@ -771,7 +771,7 @@ function animate(frameTime = performance.now()) {
       onPass: (distance) => audio.playBoltPass(distance),
       onImpact: (distance) => audio.playBoltImpact(distance),
       onHoming: (distance) => audio.playHomingBeep(distance),
-      onHit: () => triggerCaught('SHOT DOWN BY A SENTINEL TOWER'),
+      onHit: (kind) => triggerCaught(kind === 'fork' ? 'BURNED BY A SENTINEL BEAM' : 'SHOT DOWN BY A SENTINEL TOWER'),
     });
 
     if (watcher.isExposed) openCardOnce('arbiter');
@@ -804,7 +804,7 @@ function animate(frameTime = performance.now()) {
         showSaveToast('SPEED SURGE ACTIVATED (14s)');
       }
     }
-    audio.update(dt, watcher, true, player.airRush);
+    audio.update(dt, watcher, true, player.airRush, boltTowers.sweepNearness);
     updateHUD();
 
     // Throttle 2D minimap redraws to ~20fps (imperceptible visually, big CPU savings!)

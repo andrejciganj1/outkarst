@@ -3,15 +3,23 @@ import { mergeGeometries } from 'three/addons/utils/BufferGeometryUtils.js';
 import { BOLT_COLOR, Bolts, shardGeometry } from './bolts.js';
 import { rockBetween } from './collision.js';
 import { createGlowTexture } from './glow.js';
+import { SweepBeam } from './sweepBeam.js';
 import { CORE_HALF, lightMaterial, rampedBase, spikeGeometry, towerMaterials } from './towerParts.js';
 import { findTopSurfaceY } from './volumetricWorld.js';
 
-// Two kinds of tower whose shots take time to arrive, both lit in lime where laser towers are red.
+// Three kinds of tower whose shots take time to arrive, all lit in lime where laser towers are red.
 // Hydra: three heads take turns to spit straight bolts at where the player is going. Change direction, or take cover.
 // Broken spire: shards circle a needle in pieces; a few at a time shoot out sideways, then bend round to the player. Break their
 // line of sight, or turn sharply when they are close.
+// Fork: a light gathers between two horns, then a beam comes down beside the player and follows them, slower than
+// they walk, until they are behind something. Keep moving.
 export const HYDRA = { range: 600, charge: 1.1, shots: 6, interval: 0.36, cooldown: 2.4, speed: 110 };
 export const SPIRE = { range: 700, charge: 1.6, shots: 3, interval: 0.45, cooldown: 5, speed: 46, turnRate: 0.8, bendRate: 1.7, coast: 0.25, life: 17 };
+// speed: metres per second over the ground (walking is 8); start: metres beside the player.
+// hide: seconds out of its sight that end the beam; it has no other end
+export const FORK = { range: 420, charge: 3.2, hide: 1, cooldown: 1.5, speed: 6, turnRate: 0.8, start: 20, reach: 900 };
+const RULES = { hydra: HYDRA, spire: SPIRE, fork: FORK };
+const NAMES = { hydra: 'BLASTER TOWER', spire: 'MISSILE TOWER', fork: 'BEAM TOWER' };
 const FORGET_TIME = 0.5; // Out of sight this long, and a tower stops charging
 const BLIND_RANGE = 38; // Nearer than this it cannot aim: the foot of the ramp is 36m out, and the way up must not be a death trap
 const DECK_RANGE = 14; // The whole deck, and the landing in front of it
@@ -33,6 +41,11 @@ export const BOLT_TOWERS = [
   { id: 's3', kind: 'spire', x: 280, z: -3869 },
   { id: 'h6', kind: 'hydra', x: 980, z: -4576 },
   { id: 's4', kind: 'spire', x: -700, z: -4838 },
+  // Open ground, where the beam can follow
+  { id: 'f0', kind: 'fork', x: 930, z: 5480 },
+  { id: 'f1', kind: 'fork', x: -610, z: 4360 },
+  { id: 'f2', kind: 'fork', x: 230, z: -1820 },
+  { id: 'f3', kind: 'fork', x: 160, z: -4180 },
 ];
 
 const LIME = new THREE.Color(BOLT_COLOR);
@@ -56,7 +69,7 @@ const NECKS = [
 ];
 const MUZZLE = 4; // Metres in front of the middle of a head
 
-function neckGeometry(points, from, to) {
+function neckGeometry(points, from, to, thorny = true) {
   const curve = new THREE.CatmullRomCurve3(points), steps = 12, sides = 5;
   const geometry = new THREE.TubeGeometry(curve, steps, 1, sides, false);
   const { position } = geometry.attributes, centre = V(0, 0, 0);
@@ -69,7 +82,7 @@ function neckGeometry(points, from, to) {
     }
   }
   const thorns = [];
-  for (let i = 2; i < 8; i++) {
+  for (let i = 2; thorny && i < 8; i++) {
     curve.getPointAt(i / 8, centre);
     thorns.push(spikeGeometry(centre.x, centre.y, centre.z, centre.x * 0.12, 0.6, -1, 5.6 - i * 0.4, 0.6).toNonIndexed());
   }
@@ -91,19 +104,39 @@ const SHARDS = 7;
 const SHARD_ORBIT = 13;
 const SHARD_HEIGHT = 28; // Above the deck
 
+// The two horns of a fork, one side of it, from the deck up: [points, width at the foot, width at the tip]. They leave the
+// pillar above the heads of people on the deck, as they turn with the beam
+const HORNS = [
+  [[V(1, 3, 0), V(10, 7, -1), V(13.8, 16, -1), V(9, 26, 1), V(3.2, 31, 4)], 2.4, 0.1],
+  [[V(11.2, 8, -1), V(17.5, 10.5, -3), V(20.5, 18.5, -4)], 1.2, 0.06],
+];
+const BALL_HEIGHT = 16.5; // Above the deck
+const PILLAR = 4.6; // Height of what carries the horns
+const MOTES = 10;
+
+function forkGeometry() {
+  const parts = [];
+  for (const s of [-1, 1]) {
+    for (const [points, from, to] of HORNS) parts.push(neckGeometry(points.map((p) => V(p.x * s, p.y, p.z)), from, to, false));
+    for (const [x, y] of [[11.8, 12], [11.6, 17], [10, 22]]) parts.push(spikeGeometry(s * x, y, 0, -s, 0.12, 0.1, 4.2, 0.55).toNonIndexed());
+  }
+  return mergeGeometries(parts);
+}
+
 export class BoltTowerManager {
   constructor(scene, world, layout = BOLT_TOWERS) {
     this.world = world;
     this.towers = [];
     this.nearbyDisableTower = null;
     this.activeChargeLevel = 0; // 0..1, how much danger the player is in right now
+    this.sweepNearness = 0; // 0..1, how loud the beam of a fork is
     this._ray = new THREE.Raycaster();
     this._tick = 0;
     this._beep = 0;
     this._canSee = (from, to) => this._sees(from, to, 0);
     const materials = towerMaterials();
     this.bolts = new Bolts(scene, world, materials.body);
-    this._kinds = { hydra: this._hydraParts(materials), spire: this._spireParts(materials) };
+    this._kinds = { hydra: this._hydraParts(materials), spire: this._spireParts(materials), fork: this._forkParts(materials) };
     const glowMap = createGlowTexture();
     layout.forEach((cfg) => this.towers.push(this._build(scene, cfg, materials, glowMap)));
   }
@@ -126,6 +159,14 @@ export class BoltTowerManager {
     pieces[0].translate(0, base.height + PIECES[0][1] / 2 - 0.5, 0);
     base.solids.push({ material: materials.body, geometry: pieces[0] });
     return { ...base, pieces, core: new THREE.OctahedronGeometry(1), shard: shardGeometry() };
+  }
+
+  _forkParts(materials) {
+    const base = rampedBase(3);
+    const pillar = new THREE.CylinderGeometry(2.4, 3.4, PILLAR + 0.5, 7);
+    pillar.translate(0, base.height + PILLAR / 2 - 0.25, 0);
+    base.solids.push({ material: materials.body, geometry: pillar });
+    return { ...base, fork: forkGeometry(), ball: new THREE.IcosahedronGeometry(1, 2) };
   }
 
   _build(scene, { id, kind, x, z }, materials, glowMap) {
@@ -155,16 +196,17 @@ export class BoltTowerManager {
 
     const tower = {
       id, kind, x, y, z, group, solidMeshes, beacon, light, seamLight, parts,
-      rules: kind === 'hydra' ? HYDRA : SPIRE,
+      rules: RULES[kind],
       platformY: y + parts.height + 0.9,
       shaft: { x, z, half: CORE_HALF + 0.4, bottom: y - 12, top: y + parts.height },
-      emitterPos: V(x, y + parts.height + (kind === 'hydra' ? 36 : SHARD_HEIGHT), z),
+      emitterPos: V(x, y + parts.height + { hydra: 36, spire: SHARD_HEIGHT, fork: BALL_HEIGHT }[kind], z),
       mapColor: '#b8ff3c',
-      name: kind === 'hydra' ? 'BLASTER TOWER' : 'MISSILE TOWER',
+      name: NAMES[kind],
       disabled: false, state: 'IDLE', timer: 0, fired: 0, unseen: 0, posed: false, lastSeen: V(0, 0, 0),
     };
     if (kind === 'hydra') this._addHeads(tower, add, materials);
-    else this._addNeedle(tower, add, materials);
+    else if (kind === 'spire') this._addNeedle(tower, add, materials);
+    else this._addFork(scene, tower, add, materials, glowMap);
     scene.add(group);
     group.updateMatrixWorld(true);
     this.world.registerExtraSolids(solidMeshes, x, z, 55);
@@ -215,6 +257,28 @@ export class BoltTowerManager {
       collar.userData.light = light;
       return { mesh, i, grown: 1 };
     });
+  }
+
+  _addFork(scene, tower, add, materials, glowMap) {
+    const { parts, group } = tower;
+    this._ball ??= lightMaterial();
+    this._mote ??= new THREE.SpriteMaterial({
+      map: glowMap, color: BOLT_COLOR, transparent: true, depthWrite: false, blending: THREE.AdditiveBlending, fog: false,
+    });
+    const top = new THREE.Group();
+    top.position.y = parts.height;
+    add(top, parts.fork, materials.body);
+    const ball = add(top, parts.ball, this._ball, false);
+    ball.userData.light = new THREE.Color();
+    const motes = Array.from({ length: MOTES }, () => {
+      const mote = new THREE.Sprite(this._mote);
+      top.add(mote);
+      return mote;
+    });
+    group.add(top);
+    tower.fork = { top, ball, motes, yaw: 0 };
+    tower.sweep = new SweepBeam(scene);
+    tower.free = (pos, dir, max) => this.bolts._freeAlong({ pos, dir, owner: tower }, max);
   }
 
   // Rock, or any other tower. skip: metres around the source that never count
@@ -295,6 +359,7 @@ export class BoltTowerManager {
     }
     if (t.state === 'IDLE') return;
     t.unseen += dt;
+    // A beam that is already out goes on to where it last saw them
     if (t.state === 'CHARGING' && (t.unseen > FORGET_TIME || !near)) this._enter(t, 'IDLE');
   }
 
@@ -303,6 +368,40 @@ export class BoltTowerManager {
     t.timer = 0;
     if (state !== 'COOLDOWN') t.fired = 0;
     t.unseen = 0;
+    if (t.sweep) {
+      t.sweep.hide();
+      if (state === 'CHARGING') t.side = Math.random() < 0.5 ? -1 : 1;
+    }
+  }
+
+  // The beam: a thin line shows where it will come down, then it creeps after the player
+  _sweep(t, dt, player, head, callbacks) {
+    const { sweep, rules } = t;
+    if (t.unseen < 0.1) t.feet = (t.feet ?? V(0, 0, 0)).copy(player.position);
+    if (t.state === 'CHARGING') {
+      const shown = (t.timer / rules.charge - 0.45) / 0.55;
+      if (shown <= 0) return;
+      sweep.place(t.emitterPos, t.feet, player.velocity, rules, t.side);
+      sweep.trace(t.free, rules.reach);
+      sweep.draw(0.05 + 0.06 * shown, 0.25 + 0.35 * shown, head);
+      return;
+    }
+    const left = rules.hide - t.unseen;
+    if (left <= 0) return this._enter(t, 'COOLDOWN');
+    if (!sweep.on) {
+      sweep.place(t.emitterPos, t.feet, player.velocity, rules, t.side);
+      sweep.on = true;
+      callbacks?.onFire?.(t.kind, t.emitterPos.distanceTo(head));
+    }
+    sweep.move(dt, t.feet, rules);
+    sweep.trace(t.free, rules.reach);
+    sweep.draw(0.85 * Math.min(1, 0.3 + t.timer * 4, 0.1 + left * 1.5), Math.min(1, left * 1.5), head);
+    const distance = sweep.distance(player.position, head);
+    this.activeChargeLevel = Math.max(this.activeChargeLevel, 0.25, 1 - distance / 28);
+    this.sweepNearness = Math.max(this.sweepNearness, 1 / (1 + distance / 14));
+    if (!sweep.hits(distance)) return;
+    this._enter(t, 'COOLDOWN');
+    callbacks?.onHit?.(t.kind);
   }
 
   _pose(t, i, dt, elapsed) {
@@ -329,7 +428,8 @@ export class BoltTowerManager {
         else lit.multiplyScalar(0.35 + 0.9 * charge + h.heat);
         h.throat.scale.setScalar(0.7 + 0.45 * charge + 0.3 * h.heat);
       });
-    } else {
+    } else if (t.kind === 'fork') this._poseFork(t, i, k, elapsed, charge);
+    else {
       const drop = t.disabled ? 1 : 0;
       t.pieces.forEach(({ piece, y }, n) => { piece.position.y += ((drop ? y - PIECE_GAP * 0.9 * (n + 1) : y + Math.sin(elapsed * 1.1 + n + i) * 0.3) - piece.position.y) * (t.posed ? 1 - Math.exp(-dt * 3) : 1); });
       for (const s of t.shards) {
@@ -348,6 +448,35 @@ export class BoltTowerManager {
     t.posed = true;
   }
 
+  _poseFork(t, i, k, elapsed, charge) {
+    const { top, ball, motes } = t.fork;
+    const sweeping = t.state === 'FIRING';
+    if (!t.disabled) {
+      let yaw = Math.sin(elapsed * 0.13 + i * 2.3) * 2 + i;
+      if (t.state === 'COOLDOWN') yaw = t.fork.yaw;
+      else if (charge > 0) {
+        const at = sweeping ? t.sweep.aim : t.lastSeen;
+        yaw = Math.atan2(at.x - t.x, at.z - t.z);
+      }
+      const turn = yaw - t.fork.yaw;
+      t.fork.yaw += Math.atan2(Math.sin(turn), Math.cos(turn)) * k;
+    }
+    top.rotation.y = t.fork.yaw;
+    const full = sweeping ? 0.8 + 0.08 * Math.sin(elapsed * 9) : charge; // The light grows while it gathers
+    ball.position.y = t.disabled ? PILLAR + 0.9 : BALL_HEIGHT;
+    ball.scale.setScalar(t.disabled ? 0.9 : 0.7 + 2 * full);
+    const lit = ball.userData.light;
+    if (t.disabled) lit.copy(OFF);
+    else lit.copy(LIME).lerp(HOT, full).multiplyScalar(0.6 + 0.9 * full);
+    motes.forEach((mote, n) => {
+      mote.visible = t.state === 'CHARGING' && t.timer < t.rules.charge * 0.92;
+      if (!mote.visible) return;
+      const far = 1 - ((t.timer * 0.9 + n / MOTES) % 1), a = n * 2.4;
+      mote.position.set(Math.cos(a) * 10 * far, BALL_HEIGHT + Math.sin(a) * 9 * far, 0);
+      mote.scale.setScalar(1.6 + 2.4 * (1 - far));
+    });
+  }
+
   disableNearbyTower(callbacks) {
     const t = this.nearbyDisableTower;
     if (!t || t.disabled) return false;
@@ -364,7 +493,7 @@ export class BoltTowerManager {
   loadSaveState(disabledIds) {
     const set = new Set(disabledIds || []);
     this.bolts.clear();
-    this.activeChargeLevel = 0;
+    this.activeChargeLevel = this.sweepNearness = 0;
     for (const t of this.towers) {
       t.disabled = set.has(t.id);
       this._enter(t, 'IDLE');
@@ -381,6 +510,7 @@ export class BoltTowerManager {
     this._tick++;
     this.nearbyDisableTower = null;
     this.activeChargeLevel = 0;
+    this.sweepNearness = 0;
     const head = player.getVisibilityPoint();
     this.towers.forEach((t, i) => {
       const distance = Math.hypot(player.position.x - t.x, player.position.z - t.z);
@@ -389,9 +519,13 @@ export class BoltTowerManager {
       if (t.kind === 'hydra') t.heads[1].head.localToWorld(beacon.position.set(0, 0, 3.4));
       else beacon.position.copy(t.emitterPos);
       beacon.scale.setScalar(Math.max(6, distance * 0.0075));
+      if (t.fork && !t.disabled) beacon.scale.setScalar(Math.max(beacon.scale.x, 9 * t.fork.ball.scale.x)); // Its halo
       beacon.material.opacity = (t.disabled ? 0 : 0.25 + 0.65 * blink) * Math.exp(-distance / 9000);
       t.group.visible = distance < DRAW_RANGE;
-      if (!t.group.visible) return;
+      if (!t.group.visible) {
+        if (t.state !== 'IDLE') this._enter(t, 'IDLE');
+        return;
+      }
 
       const tooClose = distance < BLIND_RANGE;
       if (distance < LIVE_RANGE || !t.posed) this._pose(t, i, dt, elapsed);
@@ -402,7 +536,10 @@ export class BoltTowerManager {
         this.activeChargeLevel = Math.max(this.activeChargeLevel, Math.min(1, t.timer / t.rules.charge));
         if (t.timer >= t.rules.charge) this._enter(t, 'FIRING');
       }
-      if (t.state === 'FIRING') {
+      if (t.kind === 'fork') {
+        if (t.state === 'FIRING' && tooClose) this._enter(t, 'COOLDOWN');
+        else if (t.state === 'CHARGING' || t.state === 'FIRING') this._sweep(t, dt, player, head, callbacks);
+      } else if (t.state === 'FIRING') {
         this.activeChargeLevel = Math.max(this.activeChargeLevel, 0.6);
         if (tooClose) this._enter(t, 'COOLDOWN');
         else if (t.timer >= t.fired * t.rules.interval) {
